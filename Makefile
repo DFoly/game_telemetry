@@ -1,4 +1,4 @@
-COMPOSE_CORE = docker compose -f compose/core.yml
+COMPOSE_CORE = docker compose --env-file .env -f compose/core.yml
 
 up-core:
 	$(COMPOSE_CORE) up -d
@@ -17,3 +17,7 @@ logs:
 
 smoke-kafka:
 	bash scripts/smoke_kafka.sh
+
+
+smoke-minio:
+	uv run python scripts/smoke_minio.py
