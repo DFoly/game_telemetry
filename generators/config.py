@@ -183,6 +183,78 @@ class IncidentConfig(_Model):
     capacity_factor: float = Field(default=1.0, gt=0, le=1.0)
 
 
+class GameplayConfig(_Model):
+    enabled: bool = True
+    engagements_per_player_minute: float = Field(default=0.6, gt=0)
+    kill_probability_base: float = Field(default=0.26, ge=0, le=1)
+    kill_probability_skill_weight: float = Field(default=0.10, ge=0, le=1)
+    damage_min: int = Field(default=15, ge=0)
+    damage_max: int = Field(default=85, ge=0)
+    kill_damage_min: int = Field(default=80, ge=0)
+    kill_damage_max: int = Field(default=125, ge=0)
+    weapon_weights: list[WeightedItem] = Field(
+        default_factory=lambda: [
+            WeightedItem(name="rifle", weight=0.45),
+            WeightedItem(name="smg", weight=0.25),
+            WeightedItem(name="sniper", weight=0.10),
+            WeightedItem(name="shotgun", weight=0.15),
+            WeightedItem(name="pistol", weight=0.05),
+        ],
+        min_length=1,
+    )
+    item_weights: list[WeightedItem] = Field(
+        default_factory=lambda: [
+            WeightedItem(name="medkit", weight=0.45),
+            WeightedItem(name="utility", weight=0.35),
+            WeightedItem(name="ultimate", weight=0.20),
+        ],
+        min_length=1,
+    )
+    score_per_kill: int = Field(default=100, ge=1)
+    accuracy_base: float = Field(default=0.28, ge=0, le=1)
+    accuracy_skill_weight: float = Field(default=0.07, ge=0, le=0.5)
+    headshot_base: float = Field(default=0.14, ge=0, le=1)
+    headshot_skill_weight: float = Field(default=0.035, ge=0, le=0.5)
+    reaction_base_ms: float = Field(default=520.0, gt=0)
+    reaction_skill_reduction_ms: float = Field(default=65.0, ge=0)
+    reaction_noise_ms: float = Field(default=70.0, ge=0)
+    pre_aim_base: float = Field(default=0.12, ge=0, le=1)
+    pre_aim_skill_weight: float = Field(default=0.025, ge=0, le=0.5)
+    latency_accuracy_penalty_per_100ms: float = Field(default=0.04, ge=0, le=1)
+    packet_loss_reaction_penalty_ms_per_pct: float = Field(default=8.0, ge=0)
+    item_use_per_player_minute: float = Field(default=0.2, ge=0)
+
+    @model_validator(mode="after")
+    def coherent_ranges(self) -> "GameplayConfig":
+        if self.damage_max < self.damage_min:
+            raise ValueError("damage_max must be >= damage_min")
+        if self.kill_damage_max < self.kill_damage_min:
+            raise ValueError("kill_damage_max must be >= kill_damage_min")
+        return self
+
+
+class CheaterConfig(_Model):
+    enabled: bool = True
+    prevalence: float = Field(default=0.012, ge=0, le=1)
+    aim_share: float = Field(default=0.6, ge=0, le=1)
+    intensity_min: float = Field(default=0.6, ge=0, le=2)
+    intensity_max: float = Field(default=1.0, ge=0, le=2)
+    aim_accuracy_bonus: float = Field(default=0.20, ge=0, le=1)
+    aim_headshot_bonus: float = Field(default=0.25, ge=0, le=1)
+    aim_reaction_reduction_ms: float = Field(default=100.0, ge=0)
+    aim_kill_bonus: float = Field(default=0.18, ge=0, le=1)
+    info_pre_aim_bonus: float = Field(default=0.38, ge=0, le=1)
+    info_reaction_reduction_ms: float = Field(default=55.0, ge=0)
+    info_kill_bonus: float = Field(default=0.15, ge=0, le=1)
+    info_survival_bonus: float = Field(default=0.5, ge=0, le=2)
+
+    @model_validator(mode="after")
+    def coherent_ranges(self) -> "CheaterConfig":
+        if self.intensity_max < self.intensity_min:
+            raise ValueError("intensity_max must be >= intensity_min")
+        return self
+
+
 class ScenarioConfig(_Model):
     seed: int
     producer_id: str = Field(min_length=1)
@@ -204,6 +276,8 @@ class ScenarioConfig(_Model):
     weekend_activity_multiplier: float = Field(gt=0)
     delivery: DeliveryConfig
     matchmaking: MatchmakingConfig = Field(default_factory=MatchmakingConfig)
+    gameplay: GameplayConfig = Field(default_factory=GameplayConfig)
+    cheaters: CheaterConfig = Field(default_factory=CheaterConfig)
     server_metrics: ServerMetricsConfig = Field(default_factory=ServerMetricsConfig)
     incidents: list[IncidentConfig] = Field(default_factory=list)
 
@@ -289,7 +363,9 @@ def parse_start_time(value: str) -> datetime:
 __all__ = [
     "DEFAULT_SCENARIO_PATH",
     "ActivityTierConfig",
+    "CheaterConfig",
     "DeliveryConfig",
+    "GameplayConfig",
     "IncidentConfig",
     "LifetimeSegmentConfig",
     "MatchmakingConfig",

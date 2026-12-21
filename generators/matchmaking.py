@@ -15,6 +15,7 @@ from .contracts import (
     QueueJoinedPayload,
     stable_uuid,
 )
+from .gameplay import build_match_gameplay_plan
 from .randomness import probabilities, rng_for
 from .servers import ServerRuntime, select_server
 from .world import World
@@ -397,6 +398,17 @@ def _start_match(world: World, match_id: str) -> None:
                 server_id=match.server_id,
             ),
         )
+
+    if world.config.gameplay.enabled:
+        plan = build_match_gameplay_plan(world, match)
+        match.winner_team_id = plan.winner_team_id
+        for planned in plan.events:
+            world.emit_gameplay_event(
+                event_type=planned.event_type,
+                natural_key=planned.natural_key,
+                event_time=planned.event_time,
+                payload=planned.payload,
+            )
 
     end_at = started_at + timedelta(seconds=match.duration_seconds)
     world.schedule(end_at, partial(_end_match, world, match_id))

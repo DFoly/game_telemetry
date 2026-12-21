@@ -131,6 +131,8 @@ def tiny_config(**overrides: Any) -> ScenarioConfig:
                 "packet_loss_load_span_pct": 1.2,
                 "packet_loss_noise_pct": 0.15,
             },
+            "gameplay": {"enabled": False},
+            "cheaters": {"enabled": False},
             "incidents": [],
         }
     )

@@ -11,7 +11,12 @@ import math
 from zoneinfo import ZoneInfo
 
 from .config import ScenarioConfig
-from .contracts import MatchEvent, ServerMetricsEvent, SessionEvent
+from .contracts import (
+    GameplayEvent,
+    MatchEvent,
+    ServerMetricsEvent,
+    SessionEvent,
+)
 from .entities import Dimensions
 
 
@@ -586,3 +591,313 @@ def queue_time_summary(events: Sequence[MatchEvent]) -> QueueTimeSummary:
         p95_ms=_percentile(waits, 0.95),
         max_ms=waits[-1],
     )
+
+
+def validate_gameplay_events(
+    events: Sequence[GameplayEvent],
+    match_events: Sequence[MatchEvent],
+    dims: Dimensions | None = None,
+    *,
+    config: ScenarioConfig | None = None,
+    require_complete: bool = False,
+) -> list[str]:
+    """Return gameplay invariant violations (empty when valid).
+
+    Without ``require_complete``, matched event groups can be partially visible
+    when the publishing window or ingest clipping removes some events.
+    """
+
+    errors: list[str] = []
+    seen_ids: set[str] = set()
+    valid_weapons = (
+        {item.name for item in config.gameplay.weapon_weights} if config else None
+    )
+    valid_items = (
+        {item.name for item in config.gameplay.item_weights} if config else None
+    )
+
+    started_players: dict[str, dict[str, object]] = defaultdict(dict)
+    start_times: dict[str, datetime] = {}
+    end_times: dict[str, datetime] = {}
+    ended_events: dict[str, list[MatchEvent]] = defaultdict(list)
+    for match_event in match_events:
+        if match_event.event_type == "match_started":
+            match_id = match_event.payload.match_id
+            started_players[match_id][match_event.payload.player_id] = match_event.payload
+            start_times[match_id] = min(
+                start_times.get(match_id, match_event.event_time), match_event.event_time
+            )
+        elif match_event.event_type == "match_ended":
+            match_id = match_event.payload.match_id
+            end_times[match_id] = min(
+                end_times.get(match_id, match_event.event_time), match_event.event_time
+            )
+            ended_events[match_id].append(match_event)
+
+    damage_by_engagement: dict[tuple[str, str], GameplayEvent] = {}
+    kill_by_engagement: dict[tuple[str, str], GameplayEvent] = {}
+    death_by_engagement: dict[tuple[str, str], GameplayEvent] = {}
+
+    for event in events:
+        if event.event_id in seen_ids:
+            errors.append(f"duplicate event_id emitted: {event.event_id}")
+        seen_ids.add(event.event_id)
+        if event.ingest_time < event.event_time:
+            errors.append(f"event {event.event_id} was ingested before it happened")
+        payload = event.payload
+        match_id = payload.match_id
+        if dims is not None and payload.player_id not in dims.players:
+            errors.append(f"gameplay references unknown player {payload.player_id}")
+        if event.event_type in ("damage", "kill", "death"):
+            if valid_weapons is not None and payload.weapon not in valid_weapons:
+                errors.append(
+                    f"gameplay event {event.event_id} uses unknown weapon {payload.weapon}"
+                )
+        elif event.event_type == "item_use":
+            if valid_items is not None and payload.item not in valid_items:
+                errors.append(
+                    f"gameplay event {event.event_id} uses unknown item {payload.item}"
+                )
+
+        players_in_match = started_players.get(match_id)
+        if players_in_match is not None:
+            started = players_in_match.get(payload.player_id)
+            if started is None:
+                errors.append(
+                    f"gameplay for {payload.player_id} outside match {match_id}"
+                )
+            else:
+                for field in (
+                    "session_id",
+                    "team_id",
+                    "game_id",
+                    "mode",
+                    "region",
+                    "server_id",
+                ):
+                    if getattr(payload, field) != getattr(started, field):
+                        errors.append(
+                            f"gameplay for {payload.player_id} in match {match_id} changed {field}"
+                        )
+            start_time = start_times[match_id]
+            if event.event_time < start_time:
+                errors.append(
+                    f"gameplay event {event.event_id} happened before match {match_id} started"
+                )
+            end_time = end_times.get(match_id)
+            if end_time is not None and event.event_time > end_time:
+                errors.append(
+                    f"gameplay event {event.event_id} happened after match {match_id} ended"
+                )
+
+            if event.event_type in ("damage", "kill", "death"):
+                engagement_id = payload.engagement_id
+                key = (match_id, engagement_id)
+                if event.event_type == "damage":
+                    if key in damage_by_engagement:
+                        errors.append(
+                            f"duplicate damage for engagement {engagement_id}"
+                        )
+                    damage_by_engagement[key] = event
+                    if payload.target_id == payload.player_id:
+                        errors.append(
+                            f"engagement {engagement_id} targets the same player"
+                        )
+                    target = players_in_match.get(payload.target_id)
+                    if target is None:
+                        errors.append(
+                            f"engagement {engagement_id} targets unknown match player"
+                        )
+                    elif started is not None and getattr(target, "team_id") == getattr(
+                        started, "team_id"
+                    ):
+                        errors.append(
+                            f"engagement {engagement_id} targets a teammate"
+                        )
+                elif event.event_type == "kill":
+                    if key in kill_by_engagement:
+                        errors.append(f"duplicate kill for engagement {engagement_id}")
+                    kill_by_engagement[key] = event
+                    if payload.victim_id == payload.player_id:
+                        errors.append(
+                            f"engagement {engagement_id} kills the same player"
+                        )
+                    victim = players_in_match.get(payload.victim_id)
+                    if victim is None:
+                        errors.append(
+                            f"engagement {engagement_id} kills unknown match player"
+                        )
+                    elif started is not None and getattr(victim, "team_id") == getattr(
+                        started, "team_id"
+                    ):
+                        errors.append(f"engagement {engagement_id} kills a teammate")
+                else:
+                    if key in death_by_engagement:
+                        errors.append(
+                            f"duplicate death for engagement {engagement_id}"
+                        )
+                    death_by_engagement[key] = event
+                    if payload.killer_id == payload.player_id:
+                        errors.append(
+                            f"engagement {engagement_id} has self as killer"
+                        )
+                    killer = players_in_match.get(payload.killer_id)
+                    if killer is None:
+                        errors.append(
+                            f"engagement {engagement_id} has unknown killer"
+                        )
+                    elif started is not None and getattr(killer, "team_id") == getattr(
+                        started, "team_id"
+                    ):
+                        errors.append(
+                            f"engagement {engagement_id} has teammate as killer"
+                        )
+
+    for key, kill in kill_by_engagement.items():
+        match_id, engagement_id = key
+        death = death_by_engagement.get(key)
+        if death is None:
+            if require_complete:
+                errors.append(f"kill in engagement {engagement_id} has no death")
+        else:
+            if death.payload.player_id != kill.payload.victim_id:
+                errors.append(f"engagement {engagement_id} death victim mismatch")
+            if death.payload.killer_id != kill.payload.player_id:
+                errors.append(f"engagement {engagement_id} death killer mismatch")
+            for field in ("weapon", "headshot"):
+                if getattr(death.payload, field) != getattr(kill.payload, field):
+                    errors.append(f"engagement {engagement_id} death changed {field}")
+            if death.event_time != kill.event_time:
+                errors.append(f"engagement {engagement_id} death changed event_time")
+        damage = damage_by_engagement.get(key)
+        if damage is None:
+            if require_complete:
+                errors.append(f"kill in engagement {engagement_id} has no damage")
+        else:
+            if damage.payload.player_id != kill.payload.player_id:
+                errors.append(f"engagement {engagement_id} damage attacker mismatch")
+            if damage.payload.target_id != kill.payload.victim_id:
+                errors.append(f"engagement {engagement_id} damage victim mismatch")
+            for field in (
+                "weapon",
+                "headshot",
+                "shots_fired",
+                "shots_hit",
+                "reaction_time_ms",
+                "pre_aimed",
+            ):
+                if getattr(damage.payload, field) != getattr(kill.payload, field):
+                    errors.append(
+                        f"engagement {engagement_id} changed {field} between damage and kill"
+                    )
+            if damage.event_time != kill.event_time:
+                errors.append(
+                    f"engagement {engagement_id} changed event_time between damage and kill"
+                )
+
+    if require_complete:
+        for key in death_by_engagement:
+            if key not in kill_by_engagement:
+                errors.append(
+                    f"death in engagement {key[1]} has no matching kill"
+                )
+
+    score_by_player: dict[tuple[str, str], list[GameplayEvent]] = defaultdict(list)
+    for event in events:
+        if event.event_type == "score":
+            score_by_player[(event.payload.match_id, event.payload.player_id)].append(
+                event
+            )
+
+    team_scores: dict[tuple[str, str], int] = defaultdict(int)
+    for (match_id, player_id), score_events in score_by_player.items():
+        ordered = sorted(
+            score_events, key=lambda item: (item.event_time, item.payload.score_after)
+        )
+        previous = 0
+        for event in ordered:
+            expected_minimum = previous + event.payload.points
+            if event.payload.score_after < expected_minimum:
+                errors.append(
+                    f"score_after decreased for {player_id} in match {match_id}"
+                )
+            elif event.payload.score_after > expected_minimum and require_complete:
+                errors.append(
+                    f"score_after skipped for {player_id} in match {match_id}"
+                )
+            previous = event.payload.score_after
+            team_scores[(match_id, event.payload.team_id)] += event.payload.points
+
+    if require_complete:
+        for match_id, ended in ended_events.items():
+            if match_id not in started_players:
+                continue
+            winners = {event.payload.team_id for event in ended if event.payload.won}
+            losers = {event.payload.team_id for event in ended if not event.payload.won}
+            if len(winners) != 1 or len(losers) != 1:
+                errors.append(f"match {match_id} has inconsistent winners")
+                continue
+            winner = next(iter(winners))
+            loser = next(iter(losers))
+            if team_scores[(match_id, winner)] < team_scores[(match_id, loser)]:
+                errors.append(
+                    f"match {match_id} winner has lower gameplay score"
+                )
+
+    return errors
+
+
+@dataclass(slots=True)
+class GameplayFeatures:
+    player_id: str
+    damage_events: int = 0
+    shots_fired: int = 0
+    shots_hit: int = 0
+    kills: int = 0
+    deaths: int = 0
+    headshots: int = 0
+    pre_aimed: int = 0
+    reaction_time_total_ms: int = 0
+
+    @property
+    def accuracy(self) -> float:
+        return self.shots_hit / self.shots_fired if self.shots_fired else 0.0
+
+    @property
+    def headshot_rate(self) -> float:
+        return self.headshots / self.kills if self.kills else 0.0
+
+    @property
+    def pre_aim_rate(self) -> float:
+        return self.pre_aimed / self.damage_events if self.damage_events else 0.0
+
+    @property
+    def mean_reaction_ms(self) -> float:
+        return (
+            self.reaction_time_total_ms / self.damage_events
+            if self.damage_events
+            else 0.0
+        )
+
+
+def gameplay_player_features(
+    events: Sequence[GameplayEvent],
+) -> dict[str, GameplayFeatures]:
+    """Aggregate observable gameplay telemetry per player for evaluation."""
+
+    features: dict[str, GameplayFeatures] = {}
+    for event in events:
+        player_id = event.payload.player_id
+        summary = features.setdefault(player_id, GameplayFeatures(player_id=player_id))
+        if event.event_type == "damage":
+            summary.damage_events += 1
+            summary.shots_fired += event.payload.shots_fired
+            summary.shots_hit += event.payload.shots_hit
+            summary.pre_aimed += int(event.payload.pre_aimed)
+            summary.reaction_time_total_ms += event.payload.reaction_time_ms
+        elif event.event_type == "kill":
+            summary.kills += 1
+            summary.headshots += int(event.payload.headshot)
+        elif event.event_type == "death":
+            summary.deaths += 1
+    return features

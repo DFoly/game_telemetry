@@ -67,6 +67,17 @@ def _generate_player(
     segment = segments[_weighted_index(rng, [s.weight for s in segments])]
     lifetime_days = int(rng.integers(segment.min_days, segment.max_days + 1))
     true_skill = float(np.clip(rng.normal(0.0, 1.0), -3.0, 3.0))
+    cheater_type = "none"
+    cheat_intensity = 0.0
+    if config.cheaters.enabled:
+        cheat_rng = rng_for(config.seed, "cheater", player_id)
+        if float(cheat_rng.random()) < config.cheaters.prevalence:
+            cheater_type = (
+                "aim" if float(cheat_rng.random()) < config.cheaters.aim_share else "info"
+            )
+            cheat_intensity = float(
+                cheat_rng.uniform(config.cheaters.intensity_min, config.cheaters.intensity_max)
+            )
 
     player = Player(
         player_id=player_id,
@@ -86,6 +97,8 @@ def _generate_player(
         true_skill=round(true_skill, 5),
         activity_tier=tier.name,
         lifetime_days=lifetime_days,
+        cheater_type=cheater_type,
+        cheat_intensity=round(cheat_intensity, 5),
     )
 
 

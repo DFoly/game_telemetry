@@ -1,10 +1,11 @@
 # Synthetic telemetry generator
 
-Current scope: build-order steps 1, 2 and 3.
+Current scope: build-order steps 1, 2, 3 and 4.
 
 - Deterministic dimensions and hidden player attributes
 - Clock, priority-queue scheduler, wall-clock/fast pacing
-- Versioned session, match and server-metric event contracts with deterministic event IDs
+- Versioned session, match, gameplay and server-metric event contracts with
+  deterministic event IDs
 - Local JSONL file sink and Kafka sink
 - Session generation: daily activity plans, login, heartbeats and logout
 - Matchmaking: region/mode queues, widening skill windows, balanced teams, queue
@@ -13,30 +14,38 @@ Current scope: build-order steps 1, 2 and 3.
   incidents (latency, packet loss, tick rate and capacity degradation)
 - Periodic server metric snapshots derived from real match occupancy plus
   incident modifiers and seeded noise
-- Validation helpers and tests for session, matchmaking, server and incident invariants
+- Gameplay: latent skill-driven combat pacing and outcomes, damage/kill/death,
+  scoring and item use inside active matches, with match winners derived from
+  gameplay
+- Cheaters: hidden ground-truth aim and information cheater labels that drive
+  observable accuracy, headshot, reaction-time and pre-aim anomalies
+- Validation helpers and tests for session, matchmaking, server, gameplay and
+  cheater-separation invariants
 
-Gameplay, purchase, report, cheater and delivery-noise behaviour are later
-milestones.
+Purchase, report and delivery-noise behaviour are later milestones. Movement is
+deliberately not simulated: there are no `position_sample` events, coordinates
+or movement checks; cheating scope is aim and information advantages only.
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `config.py` | Pydantic scenario config, matchmaking/server/incident settings and YAML loading |
+| `config.py` | Pydantic scenario config, matchmaking/gameplay/cheater/server/incident settings and YAML loading |
 | `randomness.py` | Deterministic, entity-keyed NumPy streams |
-| `contracts.py` | Event envelopes, session/match/server payloads, IDs and JSON validation |
-| `entities.py` | Dimension and hidden-truth records |
-| `dims.py` | Deterministic player, device, server and mode generation |
+| `contracts.py` | Event envelopes, session/match/gameplay/server payloads, IDs and JSON validation |
+| `entities.py` | Dimension and hidden-truth records (including cheater labels) |
+| `dims.py` | Deterministic player, device, server, mode and cheater-truth generation |
 | `clock.py` | Scheduler, simulation clock and pacing |
 | `noise.py` | Ingest delay policy (hook for later delivery noise) |
 | `world.py` | Mutable world state (sessions, queues, matches, servers) and emit/suppress logic |
 | `behavior.py` | Daily session planning and session lifecycle handlers |
 | `matchmaking.py` | Queues, skill-window matching, team balancing, match lifecycle handlers |
+| `gameplay.py` | Deterministic gameplay planner and skill/cheater combat model |
 | `servers.py` | Server runtime capacity, selection, incidents and metric snapshots |
 | `sinks.py` | Hive-partitioned JSONL, Kafka and in-memory sinks |
 | `runner.py` | Wires a scenario, world, session planning, server metrics and sink together |
 | `smoke.py` | Temporary-topic Kafka end-to-end smoke test |
-| `validation.py` | Lifecycle invariants, CCU, retention, match, capacity and metrics checks |
+| `validation.py` | Lifecycle invariants, CCU, retention, match, capacity, metrics and gameplay checks |
 | `producer.py` | CLI entry point |
 | `scenarios/demo.yaml` | Default scenario |
 
@@ -100,15 +109,37 @@ Use `uv run python -m generators simulate --help` for all override options.
 - `matchmaking.enabled` and `server_metrics.enabled` can be set to `false` to run
   session-only scenarios (the unit-test helpers default to disabled).
 
+## Gameplay, skill and cheaters
+
+- Each player has hidden `true_skill` plus optional hidden cheater labels
+  (`cheater_type`: `none`, `aim` or `info`, and `cheat_intensity`). Labels are
+  deterministic from the seed and player ID and are never written to events.
+- When `gameplay.enabled` is true, each match is pre-simulated at `match_started`
+  into a deterministic script of `damage`, `kill`, `death`, `score` and
+  `item_use` gameplay events with timestamps inside the match. Server latency and
+  packet loss modestly affect accuracy and reaction time.
+- Higher skill improves accuracy, headshot rate, reaction time and kill
+  conversion. Aim cheaters get strong accuracy/headshot/reaction bonuses;
+  information cheaters get elevated pre-aim awareness, faster reactions and
+  survivability. Normal skilled players overlap with cheater distributions so
+  detection needs rolling statistics rather than one extreme field.
+- The match winner is derived from gameplay score (with team strength as a
+  tie-breaker) and drives `match_ended.won`. With gameplay disabled, the
+  previous random fallback winner is kept.
+- `gameplay.enabled` and `cheaters.enabled` can be set to `false` independently;
+  the unit-test helpers default both to disabled so session/match tests remain
+  isolated.
+
 ## Output semantics
 
-- Topics: `session_events`, `match_events`, `server_metrics`.
+- Topics: `session_events`, `match_events`, `gameplay_events`, `server_metrics`.
 - Event types:
   - `session_events`: `login`, `heartbeat`, `logout`
   - `match_events`: `queue_joined`, `match_found`, `match_started`, `match_ended`
+  - `gameplay_events`: `damage`, `kill`, `death`, `score`, `item_use`
   - `server_metrics`: `snapshot`
-- Kafka keys: `player_id` for session and match lifecycle events; `server_id` for
-  server metric snapshots.
+- Kafka keys: `player_id` for session, match lifecycle and gameplay events;
+  `server_id` for server metric snapshots.
 - Kafka record timestamp: `ingest_time`.
 - Every event carries `event_id`, `event_type`, `event_time`, `ingest_time`,
   `schema_version` and `producer_id`.
@@ -122,10 +153,12 @@ Use `uv run python -m generators simulate --help` for all override options.
 - File sink layout:
   `output_dir/topic=<topic>/dt=YYYY-MM-DD/part-<run_id>.jsonl`.
   Files are appended; use a fresh output directory for a clean experiment.
-- Hidden attributes (`true_skill`, `activity_tier`, `lifetime_days`) stay in
-  `Dimensions.hidden_truth` and are never serialized to events. Hidden skill is
-  used only for matching and team balance; it does not appear in payloads. Email
-  hashes are synthetic hashes; no real PII is generated.
+- Hidden attributes (`true_skill`, `activity_tier`, `lifetime_days`,
+  `cheater_type`, `cheat_intensity`) stay in `Dimensions.hidden_truth` and are
+  never serialized to events. Hidden skill drives matching, team balance and
+  gameplay; cheater labels drive only gameplay behaviour. Email hashes are
+  synthetic hashes; no real PII is generated.
+- Gameplay events contain no positions or coordinates.
 
 ## Validation helpers
 
@@ -145,10 +178,18 @@ Use `uv run python -m generators simulate --help` for all override options.
   metric `player_count`/`active_matches` match occupancy rebuilt from match
   lifecycle events
 - `queue_time_summary(events)` — count, p50, p95 and max `queue_time_ms`
+- `validate_gameplay_events(events, match_events, dims=None, config=None,
+  require_complete=False)` — match/player linking, timestamps inside match
+  bounds, teammate/self targets, paired damage/kill/death consistency,
+  configured weapons/items, monotonic score and winner score agreement
+- `gameplay_player_features(events)` — per-player accuracy, headshot rate,
+  pre-aim rate, mean reaction time, kills and deaths for cheater evaluation
 
 The scenario tests cover complete session lifecycles, heartbeat cadence, a
 local-evening CCU peak across a non-UTC timezone, decaying D1/D7/D30 retention
 for new players, the full match lifecycle and team balance, queued logout and
 queue timeout cleanup, server occupancy/capacity invariants, incident-degraded
 metrics and healthy-server preference, capacity-factor limits on new matches,
-and byte-for-byte reproducibility across all topics.
+gameplay contracts and match lifecycle consistency, skill-driven accuracy and
+kill separation, aim/information cheater telemetry separation, hidden-truth and
+geometry non-leakage, and byte-for-byte reproducibility across all topics.

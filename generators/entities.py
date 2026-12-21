@@ -50,6 +50,12 @@ class PlayerTruth:
     true_skill: float
     activity_tier: str
     lifetime_days: int
+    cheater_type: str = "none"
+    cheat_intensity: float = 0.0
+
+    @property
+    def is_cheater(self) -> bool:
+        return self.cheater_type != "none"
 
 
 @dataclass(slots=True)

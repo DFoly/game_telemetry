@@ -172,6 +172,54 @@ incidents:
     tick_rate_factor: 0.75
     capacity_factor: 0.6
 
+gameplay:
+  enabled: true
+  engagements_per_player_minute: 0.6
+  kill_probability_base: 0.26
+  kill_probability_skill_weight: 0.1
+  damage_min: 15
+  damage_max: 85
+  kill_damage_min: 80
+  kill_damage_max: 125
+  weapon_weights:
+    - {name: rifle, weight: 0.45}
+    - {name: smg, weight: 0.25}
+    - {name: sniper, weight: 0.10}
+    - {name: shotgun, weight: 0.15}
+    - {name: pistol, weight: 0.05}
+  item_weights:
+    - {name: medkit, weight: 0.45}
+    - {name: utility, weight: 0.35}
+    - {name: ultimate, weight: 0.20}
+  score_per_kill: 100
+  accuracy_base: 0.28
+  accuracy_skill_weight: 0.07
+  headshot_base: 0.14
+  headshot_skill_weight: 0.035
+  reaction_base_ms: 520
+  reaction_skill_reduction_ms: 65
+  reaction_noise_ms: 70
+  pre_aim_base: 0.12
+  pre_aim_skill_weight: 0.025
+  latency_accuracy_penalty_per_100ms: 0.04
+  packet_loss_reaction_penalty_ms_per_pct: 8
+  item_use_per_player_minute: 0.2
+
+cheaters:
+  enabled: true
+  prevalence: 0.012
+  aim_share: 0.6
+  intensity_min: 0.6
+  intensity_max: 1.0
+  aim_accuracy_bonus: 0.20
+  aim_headshot_bonus: 0.25
+  aim_reaction_reduction_ms: 100
+  aim_kill_bonus: 0.18
+  info_pre_aim_bonus: 0.38
+  info_reaction_reduction_ms: 55
+  info_kill_bonus: 0.15
+  info_survival_bonus: 0.5
+
 delivery:
   min_ingest_delay_ms: 40
   max_ingest_delay_ms: 600

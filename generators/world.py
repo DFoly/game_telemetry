@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Any
 from .clock import Callback, Scheduler, SimulationClock
 from .config import ScenarioConfig
 from .contracts import (
+    GAMEPLAY_EVENT_CLASSES,
+    GAMEPLAY_TOPIC,
     MATCH_EVENT_CLASSES,
     MATCH_TOPIC,
     SERVER_METRICS_EVENT_CLASSES,
@@ -168,6 +170,25 @@ class World:
             event_type="snapshot",
             event_class=SERVER_METRICS_EVENT_CLASSES["snapshot"],
             key=server_id,
+            natural_key=natural_key,
+            event_time=event_time,
+            payload=payload,
+        )
+
+    def emit_gameplay_event(
+        self,
+        *,
+        event_type: str,
+        natural_key: str,
+        event_time: datetime,
+        payload: object,
+    ) -> None:
+        player_id = getattr(payload, "player_id")
+        self.emit_event(
+            topic=GAMEPLAY_TOPIC,
+            event_type=event_type,
+            event_class=GAMEPLAY_EVENT_CLASSES[event_type],
+            key=player_id,
             natural_key=natural_key,
             event_time=event_time,
             payload=payload,

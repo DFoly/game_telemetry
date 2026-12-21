@@ -7,11 +7,12 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, Generic, Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 EVENT_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://game-telemetry.invalid/generator")
 SESSION_TOPIC = "session_events"
 MATCH_TOPIC = "match_events"
+GAMEPLAY_TOPIC = "gameplay_events"
 SERVER_METRICS_TOPIC = "server_metrics"
 
 
@@ -194,6 +195,120 @@ SERVER_METRICS_EVENT_CLASSES: dict[str, type[ServerMetricsEvent]] = {
 }
 
 
+class GameplayCommon(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    player_id: str = Field(min_length=1)
+    session_id: str = Field(min_length=1)
+    match_id: str = Field(min_length=1)
+    team_id: str = Field(min_length=1)
+    game_id: str = Field(min_length=1)
+    mode: str = Field(min_length=1)
+    region: str = Field(min_length=1)
+    server_id: str = Field(min_length=1)
+
+
+class CombatPayload(GameplayCommon):
+    weapon: str = Field(min_length=1)
+    headshot: bool
+    reaction_time_ms: int = Field(ge=0)
+    pre_aimed: bool
+
+
+class DamagePayload(CombatPayload):
+    engagement_id: str = Field(min_length=1)
+    target_id: str = Field(min_length=1)
+    damage: int = Field(ge=0)
+    shots_fired: int = Field(ge=1)
+    shots_hit: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def valid_shots(self) -> "DamagePayload":
+        if self.shots_hit > self.shots_fired:
+            raise ValueError("shots_hit must be <= shots_fired")
+        return self
+
+
+class KillPayload(CombatPayload):
+    engagement_id: str = Field(min_length=1)
+    victim_id: str = Field(min_length=1)
+    shots_fired: int = Field(ge=1)
+    shots_hit: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def valid_shots(self) -> "KillPayload":
+        if self.shots_hit > self.shots_fired:
+            raise ValueError("shots_hit must be <= shots_fired")
+        return self
+
+
+class DeathPayload(GameplayCommon):
+    engagement_id: str = Field(min_length=1)
+    killer_id: str = Field(min_length=1)
+    weapon: str = Field(min_length=1)
+    headshot: bool
+
+
+class ScorePayload(GameplayCommon):
+    points: int = Field(ge=0)
+    reason: str = Field(min_length=1)
+    score_after: int = Field(ge=0)
+
+
+class ItemUsePayload(GameplayCommon):
+    item: str = Field(min_length=1)
+    quantity: int = Field(ge=1)
+
+
+class GameplayDamageEvent(EventEnvelope[DamagePayload]):
+    event_type: Literal["damage"]
+    payload: DamagePayload
+
+
+class GameplayKillEvent(EventEnvelope[KillPayload]):
+    event_type: Literal["kill"]
+    payload: KillPayload
+
+
+class GameplayDeathEvent(EventEnvelope[DeathPayload]):
+    event_type: Literal["death"]
+    payload: DeathPayload
+
+
+class GameplayScoreEvent(EventEnvelope[ScorePayload]):
+    event_type: Literal["score"]
+    payload: ScorePayload
+
+
+class GameplayItemUseEvent(EventEnvelope[ItemUsePayload]):
+    event_type: Literal["item_use"]
+    payload: ItemUsePayload
+
+
+GameplayEvent = (
+    GameplayDamageEvent
+    | GameplayKillEvent
+    | GameplayDeathEvent
+    | GameplayScoreEvent
+    | GameplayItemUseEvent
+)
+
+GAMEPLAY_EVENT_CLASSES: dict[
+    str,
+    type[GameplayDamageEvent]
+    | type[GameplayKillEvent]
+    | type[GameplayDeathEvent]
+    | type[GameplayScoreEvent]
+    | type[GameplayItemUseEvent],
+] = {
+    "damage": GameplayDamageEvent,
+    "kill": GameplayKillEvent,
+    "death": GameplayDeathEvent,
+    "score": GameplayScoreEvent,
+    "item_use": GameplayItemUseEvent,
+}
+
+
 def serialize_event(event: EventEnvelope[Any]) -> bytes:
     """Serialise a validated event into the canonical JSON wire format."""
 
@@ -231,6 +346,12 @@ def parse_server_metrics_event(raw: bytes | str) -> ServerMetricsEvent:
     return _parse_event_with(raw, SERVER_METRICS_EVENT_CLASSES, "server metrics")  # type: ignore[return-value]
 
 
+def parse_gameplay_event(raw: bytes | str) -> GameplayEvent:
+    """Validate raw JSON as one of the known gameplay events."""
+
+    return _parse_event_with(raw, GAMEPLAY_EVENT_CLASSES, "gameplay")  # type: ignore[return-value]
+
+
 def parse_event(topic: str, raw: bytes | str) -> EventEnvelope[Any]:
     """Validate raw JSON for a known topic."""
 
@@ -238,6 +359,8 @@ def parse_event(topic: str, raw: bytes | str) -> EventEnvelope[Any]:
         return parse_session_event(raw)
     if topic == MATCH_TOPIC:
         return parse_match_event(raw)
+    if topic == GAMEPLAY_TOPIC:
+        return parse_gameplay_event(raw)
     if topic == SERVER_METRICS_TOPIC:
         return parse_server_metrics_event(raw)
     raise ValueError(f"unknown topic: {topic!r}")
