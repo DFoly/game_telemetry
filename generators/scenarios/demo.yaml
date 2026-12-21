@@ -1,0 +1,136 @@
+# Demo scenario: a 48-hour capture starting Friday, local evening peaks included.
+seed: 42
+producer_id: sim-local
+start_time: "2026-01-09T00:00:00Z"
+duration_hours: 48
+warmup_minutes: 60
+schema_version: 1
+
+regions:
+  - name: eu-west
+    timezone: Europe/Berlin
+    weight: 0.35
+    countries: [DE, FR, NL, ES]
+    server_count: 3
+    server_capacity: 400
+  - name: na-east
+    timezone: America/New_York
+    weight: 0.35
+    countries: [US, CA]
+    server_count: 3
+    server_capacity: 400
+  - name: na-west
+    timezone: America/Los_Angeles
+    weight: 0.15
+    countries: [US, CA]
+    server_count: 2
+    server_capacity: 300
+  - name: ap-southeast
+    timezone: Asia/Singapore
+    weight: 0.15
+    countries: [SG, AU, MY]
+    server_count: 2
+    server_capacity: 300
+
+platforms:
+  - name: pc
+    weight: 0.38
+    operating_systems: [Windows 11, Windows 10]
+  - name: playstation
+    weight: 0.27
+    operating_systems: [PS5]
+  - name: xbox
+    weight: 0.20
+    operating_systems: [Xbox Series]
+  - name: mobile
+    weight: 0.15
+    operating_systems: [iOS, Android]
+
+client_versions:
+  - {name: "1.8.2", weight: 0.45}
+  - {name: "1.8.1", weight: 0.30}
+  - {name: "1.7.9", weight: 0.20}
+  - {name: "1.6.5", weight: 0.05}
+
+modes:
+  - {game_id: arena, mode: casual_5v5, max_team_size: 5, ranked: false, weight: 0.45}
+  - {game_id: arena, mode: ranked_5v5, max_team_size: 5, ranked: true, weight: 0.35}
+  - {game_id: arena, mode: duo_2v2, max_team_size: 2, ranked: false, weight: 0.20}
+
+population:
+  existing_players: 8000
+  history_days: 30
+  signups_per_day: 120
+  secondary_device_probability: 0.12
+  plan_weights:
+    - {name: free, weight: 0.78}
+    - {name: plus, weight: 0.22}
+  birth_year_buckets: ["1990-1999", "2000-2006", "1980-1989", "2007-2010"]
+
+activity_tiers:
+  - name: casual
+    weight: 0.50
+    daily_play_probability: 0.22
+    session_count_probs: [0.85, 0.15]
+  - name: regular
+    weight: 0.32
+    daily_play_probability: 0.55
+    session_count_probs: [0.60, 0.30, 0.10]
+  - name: core
+    weight: 0.15
+    daily_play_probability: 0.80
+    session_count_probs: [0.30, 0.40, 0.25, 0.05]
+  - name: whale
+    weight: 0.03
+    daily_play_probability: 0.92
+    session_count_probs: [0.05, 0.20, 0.35, 0.40]
+
+# Number of local days after signup during which a player is still eligible to play.
+lifetime_segments:
+  - {name: quick_churn, weight: 0.45, min_days: 1, max_days: 1}
+  - {name: short, weight: 0.25, min_days: 2, max_days: 7}
+  - {name: medium, weight: 0.20, min_days: 8, max_days: 30}
+  - {name: long, weight: 0.10, min_days: 31, max_days: 365}
+
+session:
+  min_minutes: 2
+  median_minutes: 35
+  sigma: 0.55
+  max_minutes: 240
+  heartbeat_interval_seconds: 45
+  heartbeat_jitter_seconds: 5
+  rest_min_seconds: 180
+  rest_max_seconds: 1800
+
+# Local-time weights for session starts. They are normalised by the generator.
+hour_weights:
+  - 0.018
+  - 0.012
+  - 0.008
+  - 0.005
+  - 0.004
+  - 0.006
+  - 0.010
+  - 0.015
+  - 0.025
+  - 0.035
+  - 0.040
+  - 0.045
+  - 0.050
+  - 0.052
+  - 0.055
+  - 0.060
+  - 0.070
+  - 0.085
+  - 0.110
+  - 0.130
+  - 0.135
+  - 0.100
+  - 0.060
+  - 0.035
+
+weekend_activity_multiplier: 1.15
+
+delivery:
+  min_ingest_delay_ms: 40
+  max_ingest_delay_ms: 600

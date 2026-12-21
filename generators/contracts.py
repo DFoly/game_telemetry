@@ -1,0 +1,243 @@
+"""Versioned event contracts and deterministic identifiers."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import UTC, datetime
+from typing import Any, Generic, Literal, TypeVar
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+EVENT_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://game-telemetry.invalid/generator")
+SESSION_TOPIC = "session_events"
+MATCH_TOPIC = "match_events"
+SERVER_METRICS_TOPIC = "server_metrics"
+
+
+def stable_uuid(kind: str, *parts: object) -> str:
+    """A UUID derived only from a kind and stable identity parts."""
+
+    name = json.dumps([kind, *[str(part) for part in parts]], separators=(",", ":"))
+    return str(uuid.uuid5(EVENT_NAMESPACE, name))
+
+
+def event_id_for(producer_id: str, topic: str, natural_key: str) -> str:
+    """Deterministic event ID. Retries and duplicates reuse this ID."""
+
+    return stable_uuid("event", producer_id, topic, natural_key)
+
+
+PayloadT = TypeVar("PayloadT", bound=BaseModel)
+
+
+class EventEnvelope(BaseModel, Generic[PayloadT]):
+    """Fields shared by every topic value."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    event_id: str = Field(min_length=1)
+    event_type: str = Field(min_length=1)
+    event_time: datetime
+    ingest_time: datetime
+    schema_version: int = Field(ge=1)
+    producer_id: str = Field(min_length=1)
+    payload: PayloadT
+
+    @field_validator("event_time", "ingest_time")
+    @classmethod
+    def aware_utc(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("timestamps must be timezone-aware")
+        return value.astimezone(UTC)
+
+
+class SessionCommon(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    player_id: str = Field(min_length=1)
+    session_id: str = Field(min_length=1)
+    device_id: str = Field(min_length=1)
+    platform: str = Field(min_length=1)
+    client_version: str = Field(min_length=1)
+    ip_region: str = Field(min_length=1)
+
+
+class SessionLoginPayload(SessionCommon):
+    pass
+
+
+class SessionHeartbeatPayload(SessionCommon):
+    heartbeat_seq: int = Field(ge=1)
+
+
+class SessionLogoutPayload(SessionCommon):
+    reason: str = Field(min_length=1)
+    session_duration_ms: int = Field(ge=0)
+
+
+class SessionLoginEvent(EventEnvelope[SessionLoginPayload]):
+    event_type: Literal["login"]
+    payload: SessionLoginPayload
+
+
+class SessionHeartbeatEvent(EventEnvelope[SessionHeartbeatPayload]):
+    event_type: Literal["heartbeat"]
+    payload: SessionHeartbeatPayload
+
+
+class SessionLogoutEvent(EventEnvelope[SessionLogoutPayload]):
+    event_type: Literal["logout"]
+    payload: SessionLogoutPayload
+
+
+SessionEvent = SessionLoginEvent | SessionHeartbeatEvent | SessionLogoutEvent
+
+SESSION_EVENT_CLASSES: dict[str, type[SessionLoginEvent] | type[SessionHeartbeatEvent] | type[SessionLogoutEvent]] = {
+    "login": SessionLoginEvent,
+    "heartbeat": SessionHeartbeatEvent,
+    "logout": SessionLogoutEvent,
+}
+
+
+class MatchCommon(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    player_id: str = Field(min_length=1)
+    session_id: str = Field(min_length=1)
+    game_id: str = Field(min_length=1)
+    mode: str = Field(min_length=1)
+    region: str = Field(min_length=1)
+    ranked: bool
+
+
+class QueueJoinedPayload(MatchCommon):
+    queue_ticket_id: str = Field(min_length=1)
+
+
+class MatchFoundPayload(MatchCommon):
+    queue_ticket_id: str = Field(min_length=1)
+    match_id: str = Field(min_length=1)
+    queue_time_ms: int = Field(ge=0)
+    server_id: str = Field(min_length=1)
+
+
+class MatchStartedPayload(MatchCommon):
+    match_id: str = Field(min_length=1)
+    team_id: str = Field(min_length=1)
+    server_id: str = Field(min_length=1)
+
+
+class MatchEndedPayload(MatchCommon):
+    match_id: str = Field(min_length=1)
+    team_id: str = Field(min_length=1)
+    server_id: str = Field(min_length=1)
+    duration_ms: int = Field(ge=0)
+    won: bool
+
+
+class MatchQueueJoinedEvent(EventEnvelope[QueueJoinedPayload]):
+    event_type: Literal["queue_joined"]
+    payload: QueueJoinedPayload
+
+
+class MatchFoundEvent(EventEnvelope[MatchFoundPayload]):
+    event_type: Literal["match_found"]
+    payload: MatchFoundPayload
+
+
+class MatchStartedEvent(EventEnvelope[MatchStartedPayload]):
+    event_type: Literal["match_started"]
+    payload: MatchStartedPayload
+
+
+class MatchEndedEvent(EventEnvelope[MatchEndedPayload]):
+    event_type: Literal["match_ended"]
+    payload: MatchEndedPayload
+
+
+MatchEvent = MatchQueueJoinedEvent | MatchFoundEvent | MatchStartedEvent | MatchEndedEvent
+
+MATCH_EVENT_CLASSES: dict[
+    str,
+    type[MatchQueueJoinedEvent] | type[MatchFoundEvent] | type[MatchStartedEvent] | type[MatchEndedEvent],
+] = {
+    "queue_joined": MatchQueueJoinedEvent,
+    "match_found": MatchFoundEvent,
+    "match_started": MatchStartedEvent,
+    "match_ended": MatchEndedEvent,
+}
+
+
+class ServerMetricsPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    server_id: str = Field(min_length=1)
+    region: str = Field(min_length=1)
+    player_count: int = Field(ge=0)
+    capacity: int = Field(ge=1)
+    active_matches: int = Field(ge=0)
+    cpu_pct: float = Field(ge=0, le=100)
+    tick_rate_hz: float = Field(gt=0)
+    ping_ms: float = Field(ge=0)
+    packet_loss_pct: float = Field(ge=0, le=100)
+    degraded: bool = False
+
+
+class ServerMetricsEvent(EventEnvelope[ServerMetricsPayload]):
+    event_type: Literal["snapshot"]
+    payload: ServerMetricsPayload
+
+
+SERVER_METRICS_EVENT_CLASSES: dict[str, type[ServerMetricsEvent]] = {
+    "snapshot": ServerMetricsEvent,
+}
+
+
+def serialize_event(event: EventEnvelope[Any]) -> bytes:
+    """Serialise a validated event into the canonical JSON wire format."""
+
+    return event.model_dump_json().encode("utf-8")
+
+
+def _parse_event_with(
+    raw: bytes | str, classes: dict[str, Any], label: str
+) -> EventEnvelope[Any]:
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("event payload must be a JSON object")
+    event_type = data.get("event_type")
+    event_class = classes.get(event_type) if isinstance(event_type, str) else None
+    if event_class is None:
+        raise ValueError(f"unknown {label} event_type: {event_type!r}")
+    return event_class.model_validate(data)
+
+
+def parse_session_event(raw: bytes | str) -> SessionEvent:
+    """Validate raw JSON as one of the known session events."""
+
+    return _parse_event_with(raw, SESSION_EVENT_CLASSES, "session")  # type: ignore[return-value]
+
+
+def parse_match_event(raw: bytes | str) -> MatchEvent:
+    """Validate raw JSON as one of the known match lifecycle events."""
+
+    return _parse_event_with(raw, MATCH_EVENT_CLASSES, "match")  # type: ignore[return-value]
+
+
+def parse_server_metrics_event(raw: bytes | str) -> ServerMetricsEvent:
+    """Validate raw JSON as a server metric snapshot."""
+
+    return _parse_event_with(raw, SERVER_METRICS_EVENT_CLASSES, "server metrics")  # type: ignore[return-value]
+
+
+def parse_event(topic: str, raw: bytes | str) -> EventEnvelope[Any]:
+    """Validate raw JSON for a known topic."""
+
+    if topic == SESSION_TOPIC:
+        return parse_session_event(raw)
+    if topic == MATCH_TOPIC:
+        return parse_match_event(raw)
+    if topic == SERVER_METRICS_TOPIC:
+        return parse_server_metrics_event(raw)
+    raise ValueError(f"unknown topic: {topic!r}")
