@@ -1,23 +1,34 @@
+-include .env
+export
+
 COMPOSE_CORE = docker compose --env-file .env -f compose/core.yml
+COMPOSE_ALL  = docker compose --env-file .env -f compose/core.yml -f compose/airflow.yml
+
+.PHONY: up-core up-airflow up-all down nuke ps logs \
+        smoke-kafka smoke-minio smoke-postgres smoke-spark smoke-airflow smoke-all
 
 up-core:
-	$(COMPOSE_CORE) up -d
+	$(COMPOSE_CORE) up -d --build
+
+up-airflow:
+	$(COMPOSE_ALL) up -d --build
+
+up-all: up-core up-airflow
 
 down:
-	$(COMPOSE_CORE) down
+	$(COMPOSE_ALL) down --remove-orphans
 
 nuke:
-	$(COMPOSE_CORE) down -v
+	$(COMPOSE_ALL) down -v --remove-orphans
 
 ps:
-	$(COMPOSE_CORE) ps
+	$(COMPOSE_ALL) ps
 
 logs:
-	$(COMPOSE_CORE) logs -f --tail=100
+	$(COMPOSE_ALL) logs -f --tail=100
 
 smoke-kafka:
 	bash scripts/smoke_kafka.sh
-
 
 smoke-minio:
 	uv run python scripts/smoke_minio.py
@@ -27,3 +38,8 @@ smoke-postgres:
 
 smoke-spark:
 	bash scripts/smoke_spark.sh
+
+smoke-airflow:
+	docker exec airflow-scheduler airflow dags test smoke_spark_batch
+
+smoke-all: smoke-kafka smoke-minio smoke-postgres smoke-spark smoke-airflow

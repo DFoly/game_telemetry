@@ -1,0 +1,106 @@
+# System overview (review draft)
+
+A one-page map of the platform: live streaming, batch rebuilds, dimensions,
+serving and observability. Serving uses **Postgres** and dashboards use
+**Grafana**. The diagram uses one colour (ink on white) so it reads like the
+reference sketch.
+
+## Detailed view
+
+![System architecture overview](architecture-overview.png)
+
+Hand-drawn render: `architecture-overview.png` (vector source:
+`architecture-overview.svg`, generated locally with rough.js). Solid arrows are
+built paths; dashed arrows are planned.
+
+### Editable Mermaid source
+
+```mermaid
+%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#ffffff', 'primaryTextColor': '#000000', 'primaryBorderColor': '#000000', 'lineColor': '#000000', 'secondaryColor': '#ffffff', 'tertiaryColor': '#ffffff', 'clusterBkg': '#ffffff', 'clusterBorder': '#000000', 'fontFamily': 'sans-serif'}}}%%
+flowchart LR
+    subgraph GEN["Generator (Python synthetic telemetry)"]
+        GEN1["session, match, gameplay, server-metric,<br/>purchase and report events<br/>1x live or accelerated backfill"]
+    end
+
+    subgraph DIMS["Reference data"]
+        PG["Postgres<br/>players · devices · servers"]
+    end
+
+    subgraph BUS["Kafka (KRaft)"]
+        K1["event topics: session_events, match_events,<br/>gameplay_events, server_metrics, purchases, reports"]
+        K2["DLQ topic: malformed events"]
+    end
+
+    subgraph LAKE["PySpark Structured Streaming · Delta Lake on MinIO"]
+        direction TB
+        BRONZE["Bronze Layer<br/>raw Delta tables per event family<br/>event_id · event_time · ingest_time · schema_version"]
+        SILVER["Silver Layer<br/>dedup by event_id · watermarks and late events<br/>schema validation · simple transforms · DLQ routing"]
+        GOLD["Gold Layer<br/>1-min live metrics: CCU · queue-time p95<br/>server health · anti-cheat flags"]
+        BRONZE --> SILVER --> GOLD
+    end
+
+    subgraph BATCHBOX["Batch"]
+        AF["Airflow<br/>schedules · quality gates · backfills"]
+        BATCH["PySpark batch<br/>hourly/daily gold rebuilds: retention cohorts, ARPDAU, ARPPU,<br/>matchmaking quality, reconciliation vs streaming, SCD2 player profile"]
+        AF --> BATCH
+    end
+
+    SERVE["Postgres<br/>serving store"]
+    GRAF["Grafana<br/>live ops dashboard"]
+    PROM["Prometheus<br/>Kafka lag · Spark batch time · Airflow SLAs"]
+
+    GEN1 -->|produce| K1
+    PG -.->|Debezium CDC| K1
+    K1 --> BRONZE
+    SILVER -.->|bad rows| K2
+    BATCH -->|rebuild gold| GOLD
+    BATCH -.->|read bronze / silver| BRONZE
+    GOLD --> SERVE --> GRAF
+    PROM -.-> GRAF
+
+    classDef ink fill:#ffffff,stroke:#000000,color:#000000
+    class GEN1,PG,K1,K2,BRONZE,SILVER,GOLD,AF,BATCH,SERVE,GRAF,PROM ink
+```
+
+Notes:
+
+- **Storage:** MinIO holds the `bronze`, `silver`, `gold` and `checkpoints`
+  buckets; all lake tables are Delta.
+- **Streaming path:** Generator → Kafka → Spark Structured Streaming writes
+  Bronze, then Silver, then Gold, with watermarks for late console/mobile
+  events and a dead-letter topic for malformed rows.
+- **Batch path:** Airflow triggers PySpark batch jobs that rebuild hourly/daily
+  Gold tables from Bronze/Silver and reconcile them against streaming estimates.
+- **Dimensions:** Postgres holds players/devices/servers; Debezium CDC streams
+  changes into Kafka (planned).
+- **Serving:** Gold tables sync to Postgres, which backs Grafana.
+- **Observability:** Prometheus feeds Grafana with Kafka lag, Spark batch time
+  and Airflow SLA metrics.
+
+## Component status
+
+| Component | Role | Status |
+|---|---|---|
+| Generator | Emits session events; match/gameplay/etc. later | Built (v0) |
+| Kafka (KRaft) | Event bus, one broker for now | Built |
+| MinIO + Delta Lake | Lakehouse storage, checkpoint location | Built (smoke test) |
+| Spark (streaming) | Kafka → Bronze Delta smoke job | Built (smoke test) |
+| Spark (batch) | Batch smoke job triggered by Airflow | Built (smoke test) |
+| Airflow | Orchestration, smoke DAG | Scaffolded |
+| Postgres | Dimensions today; serving store | Running |
+| Grafana | Live ops dashboard | Planned |
+| Prometheus | Kafka lag, Spark, Airflow metrics | Planned |
+| Debezium CDC | Postgres dimensions → Kafka | Planned |
+| Schema Registry | Avro/Protobuf contracts and evolution | Planned |
+
+## How this maps to the reference image
+
+| Reference box | Our version |
+|---|---|
+| Client Data Stream | Python generator (1x live, accelerated backfill) |
+| Kafka Message Queue | Kafka KRaft topics + DLQ, fed by Debezium CDC for dimensions |
+| PySpark box | Spark Structured Streaming + Airflow-triggered PySpark batch |
+| Bronze Layer | Raw Delta tables per event family |
+| Silver Layer | Dedup, schema checks, late events, watermarks, simple transforms |
+| Gold Layer | 1-min CCU, queue-time p95, server health, anti-cheat flags; daily/hours batch rebuilds |
+| Real Time Dashboard | Grafana on Postgres, with Prometheus metrics |

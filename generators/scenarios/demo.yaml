@@ -58,7 +58,7 @@ modes:
   - {game_id: arena, mode: duo_2v2, max_team_size: 2, ranked: false, weight: 0.20}
 
 population:
-  existing_players: 8000
+  existing_players: 28000
   history_days: 30
   signups_per_day: 120
   secondary_device_probability: 0.12
@@ -97,7 +97,7 @@ session:
   median_minutes: 35
   sigma: 0.55
   max_minutes: 240
-  heartbeat_interval_seconds: 45
+  heartbeat_interval_seconds: 60
   heartbeat_jitter_seconds: 5
   rest_min_seconds: 180
   rest_max_seconds: 1800
@@ -130,6 +130,47 @@ hour_weights:
   - 0.035
 
 weekend_activity_multiplier: 1.15
+
+matchmaking:
+  enabled: true
+  queue_probability: 0.75
+  queue_delay_min_seconds: 5
+  queue_delay_max_seconds: 60
+  post_match_delay_min_seconds: 15
+  post_match_delay_max_seconds: 180
+  tick_seconds: 2
+  skill_window_initial: 0.5
+  skill_window_max: 2.5
+  skill_window_expansion_per_second: 0.03
+  max_queue_seconds: 300
+  match_start_delay_seconds: 6
+  match_duration_min_seconds: 480
+  match_duration_max_seconds: 1800
+
+server_metrics:
+  enabled: true
+  interval_seconds: 30
+  cpu_base_pct: 6
+  cpu_load_span_pct: 70
+  cpu_noise_pct: 1.5
+  tick_rate_base_hz: 60
+  tick_rate_load_drop_hz: 6
+  tick_rate_noise_hz: 0.4
+  ping_base_ms: 22
+  ping_load_span_ms: 25
+  ping_noise_ms: 4
+  packet_loss_base_pct: 0.15
+  packet_loss_load_span_pct: 1.2
+  packet_loss_noise_pct: 0.15
+
+incidents:
+  - server_id: eu-west-srv-001
+    start_after_minutes: 1080
+    duration_minutes: 45
+    latency_add_ms: 120
+    packet_loss_add_pct: 8
+    tick_rate_factor: 0.75
+    capacity_factor: 0.6
 
 delivery:
   min_ingest_delay_ms: 40

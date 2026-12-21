@@ -27,7 +27,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m generators")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    simulate = subparsers.add_parser("simulate", help="generate session events")
+    simulate = subparsers.add_parser("simulate", help="generate telemetry events")
     _add_common_simulation_options(simulate)
     simulate.add_argument("--sink", choices=("file", "kafka"), default="file")
     simulate.add_argument("--output-dir", default="data/raw", help="base directory for FileSink")
@@ -83,7 +83,7 @@ def _simulate(args: argparse.Namespace) -> int:
     delivered = getattr(sink, "delivered", getattr(sink, "published", 0))
     pacing = "max speed" if args.speed == 0 else f"{args.speed:g}x"
     print(
-        f"session window {config.start_time.isoformat()} -> {config.end_time.isoformat()} "
+        f"simulation window {config.start_time.isoformat()} -> {config.end_time.isoformat()} "
         f"({pacing}); emitted {world.events_emitted}, delivered {delivered} to {destination}"
     )
     if world.events_suppressed:
