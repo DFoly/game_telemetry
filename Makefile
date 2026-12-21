@@ -21,3 +21,9 @@ smoke-kafka:
 
 smoke-minio:
 	uv run python scripts/smoke_minio.py
+
+smoke-postgres:
+	uv run python scripts/smoke_postgres.py
+
+smoke-spark:
+	bash scripts/smoke_spark.sh

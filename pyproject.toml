@@ -2,9 +2,19 @@
 name = "game-telemetry"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "confluent-kafka>=2.16.2",
+    "numpy>=2.5.5",
+    "pydantic>=2.14.4",
+    "pyyaml>=6.0.5",
+]
 
 [dependency-groups]
 dev = [
     "boto3>=1.45.5",
+    "psycopg[binary]>=3.3.10",
+    "pytest>=9.2.0",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["generators/tests"]

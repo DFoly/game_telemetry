@@ -47,7 +47,56 @@ services:
     volumes:
       - minio_data:/data
 
+  postgres:
+    image: postgres:17
+    container_name: postgres
+    networks: [lakehouse]
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    command: ["postgres", "-c", "wal_level=logical"]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ../scripts/init-postgres.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+
+  spark-master:
+    build: ../spark
+    image: lakehouse-spark:4.1.4
+    container_name: spark-master
+    networks: [lakehouse]
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master"]
+    ports:
+      - "8090:8080"
+      - "7077:7077"
+    volumes:
+      - ../spark:/opt/jobs
+      - spark_ivy:/ivy
+    depends_on:
+      - kafka
+      - minio
+
+  spark-worker:
+    image: lakehouse-spark:4.1.4
+    container_name: spark-worker
+    networks: [lakehouse]
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077", "--cores", "2", "--memory", "2g"]
+    ports:
+      - "8091:8081"
+    depends_on:
+      - spark-master
+
 volumes:
   kafka_data:
   minio_data:
+  postgres_data:
+  spark_ivy:
 
