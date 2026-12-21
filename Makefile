@@ -1,0 +1,19 @@
+COMPOSE_CORE = docker compose -f compose/core.yml
+
+up-core:
+	$(COMPOSE_CORE) up -d
+
+down:
+	$(COMPOSE_CORE) down
+
+nuke:
+	$(COMPOSE_CORE) down -v
+
+ps:
+	$(COMPOSE_CORE) ps
+
+logs:
+	$(COMPOSE_CORE) logs -f --tail=100
+
+smoke-kafka:
+	bash scripts/smoke_kafka.sh
