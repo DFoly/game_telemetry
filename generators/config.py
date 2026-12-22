@@ -115,11 +115,29 @@ class SessionConfig(_Model):
 class DeliveryConfig(_Model):
     min_ingest_delay_ms: int = Field(ge=0)
     max_ingest_delay_ms: int = Field(ge=0)
+    duplicate_probability: float = Field(default=0.0, ge=0, le=1)
+    duplicate_delay_min_ms: int = Field(default=100, ge=0)
+    duplicate_delay_max_ms: int = Field(default=2000, ge=0)
+    late_flush_probability: float = Field(default=0.0, ge=0, le=1)
+    late_flush_min_seconds: float = Field(default=60.0, ge=0)
+    late_flush_max_seconds: float = Field(default=1800.0, ge=0)
+    clock_skew_probability: float = Field(default=0.0, ge=0, le=1)
+    clock_skew_max_ms: int = Field(default=0, ge=0)
+    malformed_probability: float = Field(default=0.0, ge=0, le=1)
+    schema_change_probability: float = Field(default=0.0, ge=0, le=1)
 
     @model_validator(mode="after")
     def ordered_delays(self) -> "DeliveryConfig":
         if self.max_ingest_delay_ms < self.min_ingest_delay_ms:
             raise ValueError("max_ingest_delay_ms must be >= min_ingest_delay_ms")
+        if self.duplicate_delay_max_ms < self.duplicate_delay_min_ms:
+            raise ValueError(
+                "duplicate_delay_max_ms must be >= duplicate_delay_min_ms"
+            )
+        if self.late_flush_max_seconds < self.late_flush_min_seconds:
+            raise ValueError(
+                "late_flush_max_seconds must be >= late_flush_min_seconds"
+            )
         return self
 
 
@@ -233,6 +251,129 @@ class GameplayConfig(_Model):
         return self
 
 
+class SkuConfig(_Model):
+    sku: str = Field(min_length=1)
+    product_type: str = Field(min_length=1)
+    weight: float = Field(gt=0)
+    min_price_cents: int = Field(ge=1)
+    max_price_cents: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def ordered_prices(self) -> "SkuConfig":
+        if self.max_price_cents < self.min_price_cents:
+            raise ValueError("max_price_cents must be >= min_price_cents")
+        return self
+
+
+class PurchaseConfig(_Model):
+    enabled: bool = True
+    session_purchase_probability: float = Field(default=0.03, ge=0, le=1)
+    max_purchases_per_session: int = Field(default=3, ge=1)
+    plan_multipliers: dict[str, float] = Field(
+        default_factory=lambda: {"free": 1.0, "plus": 2.0}
+    )
+    activity_multipliers: dict[str, float] = Field(default_factory=dict)
+    refund_probability: float = Field(default=0.02, ge=0, le=1)
+    refund_delay_min_minutes: float = Field(default=15.0, ge=0)
+    refund_delay_max_minutes: float = Field(default=1440.0, ge=0)
+    default_currency: str = Field(default="USD", min_length=3, max_length=3)
+    currency_by_region: dict[str, str] = Field(default_factory=dict)
+    payment_methods: list[WeightedItem] = Field(
+        default_factory=lambda: [
+            WeightedItem(name="card", weight=0.70),
+            WeightedItem(name="wallet", weight=0.22),
+            WeightedItem(name="store_credit", weight=0.08),
+        ],
+        min_length=1,
+    )
+    refund_reasons: list[WeightedItem] = Field(
+        default_factory=lambda: [
+            WeightedItem(name="requested", weight=0.60),
+            WeightedItem(name="accidental", weight=0.30),
+            WeightedItem(name="fraud", weight=0.10),
+        ],
+        min_length=1,
+    )
+    skus: list[SkuConfig] = Field(
+        default_factory=lambda: [
+            SkuConfig(
+                sku="skin_rare",
+                product_type="cosmetic",
+                weight=0.45,
+                min_price_cents=499,
+                max_price_cents=999,
+            ),
+            SkuConfig(
+                sku="battle_pass",
+                product_type="season_pass",
+                weight=0.25,
+                min_price_cents=999,
+                max_price_cents=1999,
+            ),
+            SkuConfig(
+                sku="currency_pack",
+                product_type="currency",
+                weight=0.20,
+                min_price_cents=199,
+                max_price_cents=4999,
+            ),
+            SkuConfig(
+                sku="cosmetic_bundle",
+                product_type="cosmetic",
+                weight=0.10,
+                min_price_cents=1499,
+                max_price_cents=2999,
+            ),
+        ],
+        min_length=1,
+    )
+
+    @model_validator(mode="after")
+    def coherent_ranges(self) -> "PurchaseConfig":
+        if self.refund_delay_max_minutes < self.refund_delay_min_minutes:
+            raise ValueError(
+                "refund_delay_max_minutes must be >= refund_delay_min_minutes"
+            )
+        if any(value < 0 for value in self.plan_multipliers.values()):
+            raise ValueError("plan_multipliers must be non-negative")
+        if any(value < 0 for value in self.activity_multipliers.values()):
+            raise ValueError("activity_multipliers must be non-negative")
+        if any(len(currency) != 3 for currency in self.currency_by_region.values()):
+            raise ValueError("currency_by_region values must be three-letter codes")
+        return self
+
+
+class ReportsConfig(_Model):
+    enabled: bool = True
+    report_probability: float = Field(default=0.03, ge=0, le=1)
+    cheater_target_weight: float = Field(default=4.0, ge=0)
+    cheater_report_multiplier: float = Field(default=8.0, ge=0)
+    delay_min_seconds: float = Field(default=15.0, ge=0)
+    delay_max_seconds: float = Field(default=600.0, ge=0)
+    reason_weights: list[WeightedItem] = Field(
+        default_factory=lambda: [
+            WeightedItem(name="griefing", weight=0.45),
+            WeightedItem(name="abusive_chat", weight=0.35),
+            WeightedItem(name="other", weight=0.20),
+        ],
+        min_length=1,
+    )
+    cheater_reason_weights: list[WeightedItem] = Field(
+        default_factory=lambda: [
+            WeightedItem(name="aimbot", weight=0.55),
+            WeightedItem(name="wallhack", weight=0.35),
+            WeightedItem(name="other", weight=0.10),
+        ],
+        min_length=1,
+    )
+
+    @model_validator(mode="after")
+    def coherent_ranges(self) -> "ReportsConfig":
+        if self.delay_max_seconds < self.delay_min_seconds:
+            raise ValueError("delay_max_seconds must be >= delay_min_seconds")
+        return self
+
+
 class CheaterConfig(_Model):
     enabled: bool = True
     prevalence: float = Field(default=0.012, ge=0, le=1)
@@ -278,6 +419,8 @@ class ScenarioConfig(_Model):
     matchmaking: MatchmakingConfig = Field(default_factory=MatchmakingConfig)
     gameplay: GameplayConfig = Field(default_factory=GameplayConfig)
     cheaters: CheaterConfig = Field(default_factory=CheaterConfig)
+    purchases: PurchaseConfig = Field(default_factory=PurchaseConfig)
+    reports: ReportsConfig = Field(default_factory=ReportsConfig)
     server_metrics: ServerMetricsConfig = Field(default_factory=ServerMetricsConfig)
     incidents: list[IncidentConfig] = Field(default_factory=list)
 
@@ -372,10 +515,13 @@ __all__ = [
     "ModeConfig",
     "PlatformConfig",
     "PopulationConfig",
+    "PurchaseConfig",
     "RegionConfig",
+    "ReportsConfig",
     "ScenarioConfig",
     "ServerMetricsConfig",
     "SessionConfig",
+    "SkuConfig",
     "WeightedItem",
     "load_config",
     "parse_start_time",

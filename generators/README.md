@@ -1,6 +1,6 @@
 # Synthetic telemetry generator
 
-Current scope: build-order steps 1, 2, 3 and 4.
+Current scope: build-order steps 1, 2, 3, 4 and 5.
 
 - Deterministic dimensions and hidden player attributes
 - Clock, priority-queue scheduler, wall-clock/fast pacing
@@ -19,33 +19,42 @@ Current scope: build-order steps 1, 2, 3 and 4.
   gameplay
 - Cheaters: hidden ground-truth aim and information cheater labels that drive
   observable accuracy, headshot, reaction-time and pre-aim anomalies
-- Validation helpers and tests for session, matchmaking, server, gameplay and
-  cheater-separation invariants
+- Purchases: in-session purchases and delayed refunds with SKU pricing, plan and
+  activity-segment weighting, payment methods and region currencies
+- Reports: post-match player reports from opponents, with elevated targeting and
+  elevated report rates for hidden cheaters
+- Delivery noise: offline late flushes, at-least-once duplicate records with the
+  same event ID, producer clock skew, malformed JSON and schema-changed records
+- Validation helpers and tests for session, matchmaking, server, gameplay,
+  cheater-separation, purchase, report and delivery-noise invariants
 
-Purchase, report and delivery-noise behaviour are later milestones. Movement is
-deliberately not simulated: there are no `position_sample` events, coordinates
-or movement checks; cheating scope is aim and information advantages only.
+Remaining after this step: the final runners/validation pass (full-topic Kafka
+smoke and replay/backfill checks). Movement is deliberately not simulated: there
+are no `position_sample` events, coordinates or movement checks; cheating scope
+is aim and information advantages only.
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `config.py` | Pydantic scenario config, matchmaking/gameplay/cheater/server/incident settings and YAML loading |
+| `config.py` | Pydantic scenario config for population, matchmaking, gameplay/cheaters, purchases/reports, delivery noise, servers and incidents |
 | `randomness.py` | Deterministic, entity-keyed NumPy streams |
-| `contracts.py` | Event envelopes, session/match/gameplay/server payloads, IDs and JSON validation |
+| `contracts.py` | Event envelopes, session/match/gameplay/purchase/report/server payloads, IDs and JSON validation |
 | `entities.py` | Dimension and hidden-truth records (including cheater labels) |
 | `dims.py` | Deterministic player, device, server, mode and cheater-truth generation |
 | `clock.py` | Scheduler, simulation clock and pacing |
-| `noise.py` | Ingest delay policy (hook for later delivery noise) |
-| `world.py` | Mutable world state (sessions, queues, matches, servers) and emit/suppress logic |
+| `noise.py` | Deterministic ingest delay, late flush, duplicate, clock skew and wire-corruption policy |
+| `world.py` | Mutable world state (sessions, queues, matches, servers) and emit/noise/suppress logic |
 | `behavior.py` | Daily session planning and session lifecycle handlers |
 | `matchmaking.py` | Queues, skill-window matching, team balancing, match lifecycle handlers |
 | `gameplay.py` | Deterministic gameplay planner and skill/cheater combat model |
+| `purchases.py` | In-session purchase and delayed refund scheduling |
+| `reports.py` | Post-match player reports correlated with hidden cheater truth |
 | `servers.py` | Server runtime capacity, selection, incidents and metric snapshots |
-| `sinks.py` | Hive-partitioned JSONL, Kafka and in-memory sinks |
+| `sinks.py` | Hive-partitioned JSONL, Kafka and in-memory sinks (wire values support malformed/schema-changed records) |
 | `runner.py` | Wires a scenario, world, session planning, server metrics and sink together |
 | `smoke.py` | Temporary-topic Kafka end-to-end smoke test |
-| `validation.py` | Lifecycle invariants, CCU, retention, match, capacity, metrics and gameplay checks |
+| `validation.py` | Lifecycle invariants, CCU, retention, match, capacity, metrics, gameplay, purchase, report and noise checks |
 | `producer.py` | CLI entry point |
 | `scenarios/demo.yaml` | Default scenario |
 
@@ -130,16 +139,41 @@ Use `uv run python -m generators simulate --help` for all override options.
   the unit-test helpers default both to disabled so session/match tests remain
   isolated.
 
+## Purchases, reports and delivery noise
+
+- Purchases are planned per active session using the player's public plan and
+  hidden activity tier to weight purchase probability. SKU, amount, currency by
+  region, payment method, plan and activity weighting are configurable under
+  `purchases`. A fraction of purchases schedule a delayed refund carrying the
+  same transaction ID and purchase details.
+- Reports are scheduled after `match_ended`. Each reporter may report one
+  opposing player; target selection and report probability are boosted for
+  hidden cheaters, with separate reason weights for normal and cheater targets.
+- Delivery noise is applied in `noise.py` and `World.emit_event`:
+  `delivery.late_flush_*` delays ingest timestamps, `delivery.duplicate_*`
+  publishes a second copy with the same event ID and wire value,
+  `delivery.clock_skew_*` perturbs ingest timestamps, `malformed_probability`
+  publishes invalid JSON, and `schema_change_probability` publishes JSON with a
+  bumped schema version and an unexpected payload field.
+- Noise is wire-level: `Record.event` remains the canonical parsed envelope for
+  validation, while `Record.wire_value` is what sinks write and Kafka sends.
+- `purchases.enabled`, `reports.enabled` and all `delivery.*_probability` values
+  default to safe values; test helpers disable purchases/reports and noise, while
+  the demo scenario enables low-rate noise.
+
 ## Output semantics
 
-- Topics: `session_events`, `match_events`, `gameplay_events`, `server_metrics`.
+- Topics: `session_events`, `match_events`, `gameplay_events`, `purchases`,
+  `reports`, `server_metrics`.
 - Event types:
   - `session_events`: `login`, `heartbeat`, `logout`
   - `match_events`: `queue_joined`, `match_found`, `match_started`, `match_ended`
   - `gameplay_events`: `damage`, `kill`, `death`, `score`, `item_use`
+  - `purchases`: `purchase`, `refund`
+  - `reports`: `player_report`
   - `server_metrics`: `snapshot`
-- Kafka keys: `player_id` for session, match lifecycle and gameplay events;
-  `server_id` for server metric snapshots.
+- Kafka keys: `player_id` for session, match lifecycle, gameplay and purchase
+  events; `reporter_id` for reports; `server_id` for server metric snapshots.
 - Kafka record timestamp: `ingest_time`.
 - Every event carries `event_id`, `event_type`, `event_time`, `ingest_time`,
   `schema_version` and `producer_id`.
@@ -184,6 +218,19 @@ Use `uv run python -m generators simulate --help` for all override options.
   configured weapons/items, monotonic score and winner score agreement
 - `gameplay_player_features(events)` — per-player accuracy, headshot rate,
   pre-aim rate, mean reaction time, kills and deaths for cheater evaluation
+- `validate_purchase_events(events, session_events=None, dims=None, config=None,
+  require_complete=False)` — session-window timing, SKU/price/currency checks,
+  transaction uniqueness and refund linkage
+- `validate_report_events(events, match_events, dims=None, config=None,
+  require_complete=False)` — reporter/target match membership, opposing teams,
+  post-match timing, match metadata and configured reasons
+- `validate_delivery_noise(records, config=None)` — wire-level parse checks for
+  normal/duplicate records, malformed JSON, schema-changed records, and
+  duplicate event-ID/value consistency
+- `delivery_noise_summary(records, config=None)` — counts normal, duplicate,
+  malformed, schema-changed and late records
+- Existing validators accept `allow_duplicates=True` for at-least-once delivery
+  checks.
 
 The scenario tests cover complete session lifecycles, heartbeat cadence, a
 local-evening CCU peak across a non-UTC timezone, decaying D1/D7/D30 retention
@@ -192,4 +239,6 @@ queue timeout cleanup, server occupancy/capacity invariants, incident-degraded
 metrics and healthy-server preference, capacity-factor limits on new matches,
 gameplay contracts and match lifecycle consistency, skill-driven accuracy and
 kill separation, aim/information cheater telemetry separation, hidden-truth and
-geometry non-leakage, and byte-for-byte reproducibility across all topics.
+geometry non-leakage, purchase/refund linkage and reports targeting cheaters
+more often, all delivery-noise categories and wire persistence, and
+byte-for-byte reproducibility across all topics including noisy wire values.

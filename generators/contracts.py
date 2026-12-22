@@ -13,6 +13,8 @@ EVENT_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://game-telemetry.invalid
 SESSION_TOPIC = "session_events"
 MATCH_TOPIC = "match_events"
 GAMEPLAY_TOPIC = "gameplay_events"
+PURCHASES_TOPIC = "purchases"
+REPORTS_TOPIC = "reports"
 SERVER_METRICS_TOPIC = "server_metrics"
 
 
@@ -195,6 +197,74 @@ SERVER_METRICS_EVENT_CLASSES: dict[str, type[ServerMetricsEvent]] = {
 }
 
 
+class PurchaseCommon(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    player_id: str = Field(min_length=1)
+    session_id: str = Field(min_length=1)
+    transaction_id: str = Field(min_length=1)
+    sku: str = Field(min_length=1)
+    product_type: str = Field(min_length=1)
+    quantity: int = Field(ge=1)
+    amount_cents: int = Field(ge=1)
+    currency: str = Field(min_length=3, max_length=3)
+    region: str = Field(min_length=1)
+    platform: str = Field(min_length=1)
+
+
+class PurchasePayload(PurchaseCommon):
+    payment_method: str = Field(min_length=1)
+
+
+class RefundPayload(PurchaseCommon):
+    reason: str = Field(min_length=1)
+
+
+class PurchaseMadeEvent(EventEnvelope[PurchasePayload]):
+    event_type: Literal["purchase"]
+    payload: PurchasePayload
+
+
+class PurchaseRefundedEvent(EventEnvelope[RefundPayload]):
+    event_type: Literal["refund"]
+    payload: RefundPayload
+
+
+PurchaseEvent = PurchaseMadeEvent | PurchaseRefundedEvent
+
+PURCHASE_EVENT_CLASSES: dict[
+    str, type[PurchaseMadeEvent] | type[PurchaseRefundedEvent]
+] = {
+    "purchase": PurchaseMadeEvent,
+    "refund": PurchaseRefundedEvent,
+}
+
+
+class PlayerReportPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    reporter_id: str = Field(min_length=1)
+    target_id: str = Field(min_length=1)
+    match_id: str = Field(min_length=1)
+    game_id: str = Field(min_length=1)
+    mode: str = Field(min_length=1)
+    region: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+    source: str = Field(min_length=1)
+
+
+class PlayerReportEvent(EventEnvelope[PlayerReportPayload]):
+    event_type: Literal["player_report"]
+    payload: PlayerReportPayload
+
+
+ReportEvent = PlayerReportEvent
+
+REPORT_EVENT_CLASSES: dict[str, type[PlayerReportEvent]] = {
+    "player_report": PlayerReportEvent,
+}
+
+
 class GameplayCommon(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -352,6 +422,18 @@ def parse_gameplay_event(raw: bytes | str) -> GameplayEvent:
     return _parse_event_with(raw, GAMEPLAY_EVENT_CLASSES, "gameplay")  # type: ignore[return-value]
 
 
+def parse_purchase_event(raw: bytes | str) -> PurchaseEvent:
+    """Validate raw JSON as one of the known purchase events."""
+
+    return _parse_event_with(raw, PURCHASE_EVENT_CLASSES, "purchase")  # type: ignore[return-value]
+
+
+def parse_report_event(raw: bytes | str) -> ReportEvent:
+    """Validate raw JSON as a player report."""
+
+    return _parse_event_with(raw, REPORT_EVENT_CLASSES, "report")  # type: ignore[return-value]
+
+
 def parse_event(topic: str, raw: bytes | str) -> EventEnvelope[Any]:
     """Validate raw JSON for a known topic."""
 
@@ -361,6 +443,10 @@ def parse_event(topic: str, raw: bytes | str) -> EventEnvelope[Any]:
         return parse_match_event(raw)
     if topic == GAMEPLAY_TOPIC:
         return parse_gameplay_event(raw)
+    if topic == PURCHASES_TOPIC:
+        return parse_purchase_event(raw)
+    if topic == REPORTS_TOPIC:
+        return parse_report_event(raw)
     if topic == SERVER_METRICS_TOPIC:
         return parse_server_metrics_event(raw)
     raise ValueError(f"unknown topic: {topic!r}")

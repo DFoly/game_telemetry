@@ -18,6 +18,7 @@ from .contracts import (
     stable_uuid,
 )
 from .entities import Device, Player, PlayerTruth
+from .purchases import schedule_session_purchases
 from .randomness import probabilities, rng_for, unit_for
 from .world import ActiveSession, World
 
@@ -115,6 +116,7 @@ def _start_session(world: World, plan: PlannedSession) -> None:
         ),
     )
     _schedule_heartbeat(world, session, plan.start, 1)
+    schedule_session_purchases(world, session, plan.start, plan.end)
     world.schedule(plan.end, partial(_request_logout, world, plan.session_id))
     if world.config.matchmaking.enabled:
         from .matchmaking import schedule_queue_consideration

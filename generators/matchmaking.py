@@ -17,6 +17,7 @@ from .contracts import (
 )
 from .gameplay import build_match_gameplay_plan
 from .randomness import probabilities, rng_for
+from .reports import schedule_match_reports
 from .servers import ServerRuntime, select_server
 from .world import World
 
@@ -445,6 +446,8 @@ def _end_match(world: World, match_id: str) -> None:
                 won=player.team_id == match.winner_team_id,
             ),
         )
+
+    schedule_match_reports(world, match, ended_at)
 
     for player in match.players:
         session = world.active_sessions.get(player.session_id)

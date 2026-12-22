@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -14,12 +14,17 @@ from .contracts import (
     GAMEPLAY_TOPIC,
     MATCH_EVENT_CLASSES,
     MATCH_TOPIC,
+    PURCHASE_EVENT_CLASSES,
+    PURCHASES_TOPIC,
+    REPORT_EVENT_CLASSES,
+    REPORTS_TOPIC,
     SERVER_METRICS_EVENT_CLASSES,
     SERVER_METRICS_TOPIC,
     SESSION_EVENT_CLASSES,
     SESSION_TOPIC,
     EventEnvelope,
     event_id_for,
+    serialize_event,
 )
 from .entities import Dimensions
 from .noise import DeliveryPolicy
@@ -66,6 +71,9 @@ class World:
     server_state: dict[str, ServerRuntime] = field(default_factory=dict)
     events_emitted: int = 0
     events_suppressed: int = 0
+    events_duplicated: int = 0
+    events_corrupted: int = 0
+    events_late: int = 0
 
     @property
     def now(self) -> datetime:
@@ -115,9 +123,31 @@ class World:
             producer_id=self.config.producer_id,
             payload=payload,
         )
-        record = Record(topic=topic, key=key, event=event)
+        raw = serialize_event(event)
+        value, noise_kind = self.delivery.corrupt(event_id, raw)
+        record = Record(
+            topic=topic,
+            key=key,
+            event=event,
+            value=value,
+            noise_kind=noise_kind,
+        )
         self.scheduler.schedule(ingest_time, partial(self.sink.publish, record))
         self.events_emitted += 1
+        if value is not None:
+            self.events_corrupted += 1
+        if self.delivery.late_flush_delay_ms(event_id) > 0:
+            self.events_late += 1
+
+        duplicate_delay_ms = self.delivery.duplicate_delay_ms(event_id)
+        if duplicate_delay_ms is not None:
+            duplicate_at = ingest_time + timedelta(milliseconds=duplicate_delay_ms)
+            if duplicate_at < self.run_end:
+                duplicate_record = replace(record, duplicate=True)
+                self.scheduler.schedule(
+                    duplicate_at, partial(self.sink.publish, duplicate_record)
+                )
+                self.events_duplicated += 1
 
     def emit_session_event(
         self,
@@ -189,6 +219,43 @@ class World:
             event_type=event_type,
             event_class=GAMEPLAY_EVENT_CLASSES[event_type],
             key=player_id,
+            natural_key=natural_key,
+            event_time=event_time,
+            payload=payload,
+        )
+
+    def emit_purchase_event(
+        self,
+        *,
+        event_type: str,
+        natural_key: str,
+        event_time: datetime,
+        payload: object,
+    ) -> None:
+        player_id = getattr(payload, "player_id")
+        self.emit_event(
+            topic=PURCHASES_TOPIC,
+            event_type=event_type,
+            event_class=PURCHASE_EVENT_CLASSES[event_type],
+            key=player_id,
+            natural_key=natural_key,
+            event_time=event_time,
+            payload=payload,
+        )
+
+    def emit_report_event(
+        self,
+        *,
+        natural_key: str,
+        event_time: datetime,
+        payload: object,
+    ) -> None:
+        reporter_id = getattr(payload, "reporter_id")
+        self.emit_event(
+            topic=REPORTS_TOPIC,
+            event_type="player_report",
+            event_class=REPORT_EVENT_CLASSES["player_report"],
+            key=reporter_id,
             natural_key=natural_key,
             event_time=event_time,
             payload=payload,

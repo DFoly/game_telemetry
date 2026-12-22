@@ -107,6 +107,8 @@ def make_smoke_config() -> ScenarioConfig:
             },
             "gameplay": {"enabled": False},
             "cheaters": {"enabled": False},
+            "purchases": {"enabled": False},
+            "reports": {"enabled": False},
             "incidents": [],
         }
     )

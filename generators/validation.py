@@ -7,34 +7,61 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+import json
 import math
+from typing import TypeVar
 from zoneinfo import ZoneInfo
 
 from .config import ScenarioConfig
 from .contracts import (
     GameplayEvent,
     MatchEvent,
+    PlayerReportEvent,
+    PurchaseEvent,
     ServerMetricsEvent,
     SessionEvent,
+    parse_event,
 )
 from .entities import Dimensions
+from .sinks import Record
+
+EventT = TypeVar("EventT")
+
+
+def _unique_events(
+    events: Sequence[EventT],
+    *,
+    allow_duplicates: bool,
+    errors: list[str],
+) -> list[EventT]:
+    seen_ids: set[str] = set()
+    unique: list[EventT] = []
+    for event in events:
+        event_id = getattr(event, "event_id")
+        if event_id in seen_ids:
+            if not allow_duplicates:
+                errors.append(f"duplicate event_id emitted: {event_id}")
+            continue
+        seen_ids.add(event_id)
+        unique.append(event)
+    return unique
 
 
 def validate_session_events(
     events: Sequence[SessionEvent],
     *,
     require_complete: bool = False,
+    allow_duplicates: bool = False,
 ) -> list[str]:
     """Return a list of invariant violations (empty when valid)."""
 
     errors: list[str] = []
-    seen_ids: set[str] = set()
+    events = _unique_events(
+        events, allow_duplicates=allow_duplicates, errors=errors
+    )
     by_session: dict[str, list[SessionEvent]] = defaultdict(list)
 
     for event in events:
-        if event.event_id in seen_ids:
-            errors.append(f"duplicate event_id emitted: {event.event_id}")
-        seen_ids.add(event.event_id)
         if event.ingest_time < event.event_time:
             errors.append(f"event {event.event_id} was ingested before it happened")
         by_session[event.payload.session_id].append(event)
@@ -208,6 +235,7 @@ def validate_match_events(
     dims: Dimensions | None = None,
     *,
     require_complete: bool = False,
+    allow_duplicates: bool = False,
 ) -> list[str]:
     """Return matchmaking invariant violations (empty when valid).
 
@@ -216,14 +244,13 @@ def validate_match_events(
     """
 
     errors: list[str] = []
-    seen_ids: set[str] = set()
+    events = _unique_events(
+        events, allow_duplicates=allow_duplicates, errors=errors
+    )
     queue_joined_by_ticket: dict[str, MatchEvent] = {}
     found_by_ticket: dict[str, list[MatchEvent]] = defaultdict(list)
 
     for event in events:
-        if event.event_id in seen_ids:
-            errors.append(f"duplicate event_id emitted: {event.event_id}")
-        seen_ids.add(event.event_id)
         if event.ingest_time < event.event_time:
             errors.append(f"event {event.event_id} was ingested before it happened")
         if event.event_type == "queue_joined":
@@ -389,18 +416,20 @@ def validate_match_events(
 def validate_server_metrics(
     events: Sequence[ServerMetricsEvent],
     dims: Dimensions | None = None,
+    *,
+    allow_duplicates: bool = False,
 ) -> list[str]:
     """Return server metric invariant violations (empty when valid)."""
 
     errors: list[str] = []
-    seen_ids: set[str] = set()
+    events = _unique_events(
+        events, allow_duplicates=allow_duplicates, errors=errors
+    )
+    events = sorted(events, key=lambda event: (event.event_time, event.event_id))
     last_time: dict[str, datetime] = {}
     servers = {server.server_id: server for server in dims.servers} if dims else {}
 
     for event in events:
-        if event.event_id in seen_ids:
-            errors.append(f"duplicate event_id emitted: {event.event_id}")
-        seen_ids.add(event.event_id)
         if event.ingest_time < event.event_time:
             errors.append(f"event {event.event_id} was ingested before it happened")
         payload = event.payload
@@ -440,6 +469,7 @@ def validate_server_occupancy(
     *,
     start: datetime | None = None,
     end: datetime | None = None,
+    allow_duplicates: bool = False,
 ) -> list[str]:
     """Check metric snapshots against server occupancy rebuilt from match events.
 
@@ -448,6 +478,12 @@ def validate_server_occupancy(
     """
 
     errors: list[str] = []
+    match_events = _unique_events(
+        match_events, allow_duplicates=allow_duplicates, errors=errors
+    )
+    metric_events = _unique_events(
+        metric_events, allow_duplicates=allow_duplicates, errors=errors
+    )
     started_by_match: dict[str, list[MatchEvent]] = defaultdict(list)
     ended_by_match: dict[str, list[MatchEvent]] = defaultdict(list)
     for event in match_events:
@@ -506,10 +542,15 @@ def validate_server_occupancy(
 def validate_server_capacity(
     match_events: Sequence[MatchEvent],
     dims: Dimensions,
+    *,
+    allow_duplicates: bool = False,
 ) -> list[str]:
     """Check reserved plus active match slots never exceed server capacity."""
 
     errors: list[str] = []
+    match_events = _unique_events(
+        match_events, allow_duplicates=allow_duplicates, errors=errors
+    )
     servers = {server.server_id: server for server in dims.servers}
     found_by_match: dict[str, list[MatchEvent]] = defaultdict(list)
     ended_by_match: dict[str, list[MatchEvent]] = defaultdict(list)
@@ -600,6 +641,7 @@ def validate_gameplay_events(
     *,
     config: ScenarioConfig | None = None,
     require_complete: bool = False,
+    allow_duplicates: bool = False,
 ) -> list[str]:
     """Return gameplay invariant violations (empty when valid).
 
@@ -608,12 +650,17 @@ def validate_gameplay_events(
     """
 
     errors: list[str] = []
-    seen_ids: set[str] = set()
+    events = _unique_events(
+        events, allow_duplicates=allow_duplicates, errors=errors
+    )
     valid_weapons = (
         {item.name for item in config.gameplay.weapon_weights} if config else None
     )
     valid_items = (
         {item.name for item in config.gameplay.item_weights} if config else None
+    )
+    expected_players_by_mode = (
+        {mode.mode: 2 * mode.max_team_size for mode in dims.modes} if dims else {}
     )
 
     started_players: dict[str, dict[str, object]] = defaultdict(dict)
@@ -639,9 +686,6 @@ def validate_gameplay_events(
     death_by_engagement: dict[tuple[str, str], GameplayEvent] = {}
 
     for event in events:
-        if event.event_id in seen_ids:
-            errors.append(f"duplicate event_id emitted: {event.event_id}")
-        seen_ids.add(event.event_id)
         if event.ingest_time < event.event_time:
             errors.append(f"event {event.event_id} was ingested before it happened")
         payload = event.payload
@@ -661,11 +705,20 @@ def validate_gameplay_events(
 
         players_in_match = started_players.get(match_id)
         if players_in_match is not None:
+            expected_players = expected_players_by_mode.get(payload.mode)
+            partial_match = not require_complete and (
+                match_id not in end_times
+                or (
+                    expected_players is not None
+                    and len(players_in_match) < expected_players
+                )
+            )
             started = players_in_match.get(payload.player_id)
             if started is None:
-                errors.append(
-                    f"gameplay for {payload.player_id} outside match {match_id}"
-                )
+                if not partial_match:
+                    errors.append(
+                        f"gameplay for {payload.player_id} outside match {match_id}"
+                    )
             else:
                 for field in (
                     "session_id",
@@ -705,9 +758,10 @@ def validate_gameplay_events(
                         )
                     target = players_in_match.get(payload.target_id)
                     if target is None:
-                        errors.append(
-                            f"engagement {engagement_id} targets unknown match player"
-                        )
+                        if not partial_match:
+                            errors.append(
+                                f"engagement {engagement_id} targets unknown match player"
+                            )
                     elif started is not None and getattr(target, "team_id") == getattr(
                         started, "team_id"
                     ):
@@ -724,9 +778,10 @@ def validate_gameplay_events(
                         )
                     victim = players_in_match.get(payload.victim_id)
                     if victim is None:
-                        errors.append(
-                            f"engagement {engagement_id} kills unknown match player"
-                        )
+                        if not partial_match:
+                            errors.append(
+                                f"engagement {engagement_id} kills unknown match player"
+                            )
                     elif started is not None and getattr(victim, "team_id") == getattr(
                         started, "team_id"
                     ):
@@ -743,9 +798,10 @@ def validate_gameplay_events(
                         )
                     killer = players_in_match.get(payload.killer_id)
                     if killer is None:
-                        errors.append(
-                            f"engagement {engagement_id} has unknown killer"
-                        )
+                        if not partial_match:
+                            errors.append(
+                                f"engagement {engagement_id} has unknown killer"
+                            )
                     elif started is not None and getattr(killer, "team_id") == getattr(
                         started, "team_id"
                     ):
@@ -901,3 +957,343 @@ def gameplay_player_features(
         elif event.event_type == "death":
             summary.deaths += 1
     return features
+
+
+def validate_purchase_events(
+    events: Sequence[PurchaseEvent],
+    session_events: Sequence[SessionEvent] | None = None,
+    dims: Dimensions | None = None,
+    *,
+    config: ScenarioConfig | None = None,
+    require_complete: bool = False,
+    allow_duplicates: bool = False,
+) -> list[str]:
+    """Return purchase/refund invariant violations (empty when valid)."""
+
+    errors: list[str] = []
+    events = _unique_events(
+        events, allow_duplicates=allow_duplicates, errors=errors
+    )
+    purchases: dict[str, PurchaseEvent] = {}
+    refunds: dict[str, PurchaseEvent] = {}
+
+    session_windows: dict[str, tuple[datetime | None, datetime | None]] = {}
+    if session_events is not None:
+        logins: dict[str, datetime] = {}
+        logouts: dict[str, datetime] = {}
+        for session_event in session_events:
+            if session_event.event_type == "login":
+                logins[session_event.payload.session_id] = session_event.event_time
+            elif session_event.event_type == "logout":
+                logouts[session_event.payload.session_id] = session_event.event_time
+        for session_id in set(logins) | set(logouts):
+            session_windows[session_id] = (logins.get(session_id), logouts.get(session_id))
+
+    skus = {sku.sku: sku for sku in config.purchases.skus} if config else None
+    known_currencies = (
+        {config.purchases.default_currency, *config.purchases.currency_by_region.values()}
+        if config
+        else None
+    )
+
+    for event in events:
+        if event.ingest_time < event.event_time:
+            errors.append(f"event {event.event_id} was ingested before it happened")
+        payload = event.payload
+        if dims is not None and payload.player_id not in dims.players:
+            errors.append(f"purchase references unknown player {payload.player_id}")
+        if config is not None and skus is not None:
+            sku = skus.get(payload.sku)
+            if sku is None:
+                errors.append(f"purchase uses unknown sku {payload.sku}")
+            else:
+                if payload.product_type != sku.product_type:
+                    errors.append(
+                        f"purchase {payload.transaction_id} has wrong product_type"
+                    )
+                if not (
+                    sku.min_price_cents <= payload.amount_cents <= sku.max_price_cents
+                ):
+                    errors.append(
+                        f"purchase {payload.transaction_id} amount outside sku range"
+                    )
+        if known_currencies is not None and payload.currency not in known_currencies:
+            errors.append(
+                f"purchase {payload.transaction_id} has unknown currency {payload.currency}"
+            )
+
+        if event.event_type == "purchase":
+            if payload.transaction_id in purchases:
+                errors.append(
+                    f"transaction {payload.transaction_id} purchased more than once"
+                )
+            purchases[payload.transaction_id] = event
+            window = session_windows.get(payload.session_id)
+            if window is not None:
+                login_time, logout_time = window
+                if login_time is not None and event.event_time < login_time:
+                    errors.append(
+                        f"purchase {payload.transaction_id} before session login"
+                    )
+                if logout_time is not None and event.event_time > logout_time:
+                    errors.append(
+                        f"purchase {payload.transaction_id} after session logout"
+                    )
+        else:
+            if payload.transaction_id in refunds:
+                errors.append(
+                    f"transaction {payload.transaction_id} refunded more than once"
+                )
+            refunds[payload.transaction_id] = event
+
+    for transaction_id, refund in refunds.items():
+        purchase = purchases.get(transaction_id)
+        if purchase is None:
+            if require_complete:
+                errors.append(
+                    f"refund for transaction {transaction_id} has no purchase"
+                )
+            continue
+        if refund.event_time < purchase.event_time:
+            errors.append(
+                f"refund for transaction {transaction_id} happened before purchase"
+            )
+        for field in (
+            "player_id",
+            "session_id",
+            "sku",
+            "product_type",
+            "quantity",
+            "amount_cents",
+            "currency",
+            "region",
+            "platform",
+        ):
+            if getattr(refund.payload, field) != getattr(purchase.payload, field):
+                errors.append(
+                    f"refund for transaction {transaction_id} changed {field}"
+                )
+    return errors
+
+
+def validate_report_events(
+    events: Sequence[PlayerReportEvent],
+    match_events: Sequence[MatchEvent],
+    dims: Dimensions | None = None,
+    *,
+    config: ScenarioConfig | None = None,
+    require_complete: bool = False,
+    allow_duplicates: bool = False,
+) -> list[str]:
+    """Return report invariant violations (empty when valid)."""
+
+    errors: list[str] = []
+    events = _unique_events(
+        events, allow_duplicates=allow_duplicates, errors=errors
+    )
+    started_players: dict[str, dict[str, object]] = defaultdict(dict)
+    match_meta: dict[str, object] = {}
+    end_times: dict[str, datetime] = {}
+    for match_event in match_events:
+        if match_event.event_type == "match_started":
+            match_id = match_event.payload.match_id
+            started_players[match_id][match_event.payload.player_id] = (
+                match_event.payload
+            )
+            match_meta.setdefault(match_id, match_event.payload)
+        elif match_event.event_type == "match_ended":
+            match_id = match_event.payload.match_id
+            end_times[match_id] = min(
+                end_times.get(match_id, match_event.event_time),
+                match_event.event_time,
+            )
+
+    allowed_reasons = (
+        {
+            item.name
+            for item in (
+                *config.reports.reason_weights,
+                *config.reports.cheater_reason_weights,
+            )
+        }
+        if config
+        else None
+    )
+
+    for event in events:
+        if event.ingest_time < event.event_time:
+            errors.append(f"event {event.event_id} was ingested before it happened")
+        payload = event.payload
+        if dims is not None:
+            if payload.reporter_id not in dims.players:
+                errors.append(f"report has unknown reporter {payload.reporter_id}")
+            if payload.target_id not in dims.players:
+                errors.append(f"report has unknown target {payload.target_id}")
+        if payload.reporter_id == payload.target_id:
+            errors.append(f"report {event.event_id} targets the reporter")
+        if allowed_reasons is not None and payload.reason not in allowed_reasons:
+            errors.append(f"report {event.event_id} has unknown reason {payload.reason}")
+
+        players_in_match = started_players.get(payload.match_id)
+        if players_in_match is None:
+            if require_complete:
+                errors.append(
+                    f"report {event.event_id} references incomplete match {payload.match_id}"
+                )
+            continue
+        reporter = players_in_match.get(payload.reporter_id)
+        target = players_in_match.get(payload.target_id)
+        if reporter is None:
+            errors.append(
+                f"report {event.event_id} reporter outside match {payload.match_id}"
+            )
+        if target is None:
+            errors.append(
+                f"report {event.event_id} target outside match {payload.match_id}"
+            )
+        if reporter is not None and target is not None:
+            if getattr(reporter, "team_id") == getattr(target, "team_id"):
+                errors.append(
+                    f"report {event.event_id} targets a teammate"
+                )
+        meta = match_meta.get(payload.match_id)
+        if meta is not None:
+            for field in ("game_id", "mode", "region"):
+                if getattr(payload, field) != getattr(meta, field):
+                    errors.append(
+                        f"report {event.event_id} changed {field} for match {payload.match_id}"
+                    )
+        end_time = end_times.get(payload.match_id)
+        if end_time is not None and event.event_time < end_time:
+            errors.append(
+                f"report {event.event_id} happened before match {payload.match_id} ended"
+            )
+    return errors
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryNoiseSummary:
+    total: int
+    normal: int
+    duplicates: int
+    malformed: int
+    schema_changed: int
+    late: int
+
+
+def delivery_noise_summary(
+    records: Sequence[Record],
+    config: ScenarioConfig | None = None,
+) -> DeliveryNoiseSummary:
+    """Count wire-level delivery noise categories in published records."""
+
+    normal = duplicates = malformed = schema_changed = late = 0
+    for record in records:
+        if record.duplicate:
+            duplicates += 1
+        if record.noise_kind == "normal":
+            normal += 1
+        elif record.noise_kind == "malformed":
+            malformed += 1
+        elif record.noise_kind == "schema_changed":
+            schema_changed += 1
+        if config is not None:
+            delay_ms = (
+                record.event.ingest_time - record.event.event_time
+            ).total_seconds() * 1000
+            threshold = (
+                config.delivery.max_ingest_delay_ms
+                + config.delivery.clock_skew_max_ms
+                + 1
+            )
+            if delay_ms > threshold:
+                late += 1
+    return DeliveryNoiseSummary(
+        total=len(records),
+        normal=normal,
+        duplicates=duplicates,
+        malformed=malformed,
+        schema_changed=schema_changed,
+        late=late,
+    )
+
+
+def validate_delivery_noise(
+    records: Sequence[Record],
+    config: ScenarioConfig | None = None,
+) -> list[str]:
+    """Validate wire-level noise records, duplicate IDs and corrupt values."""
+
+    errors: list[str] = []
+    by_event_id: dict[str, list[Record]] = defaultdict(list)
+    for record in records:
+        by_event_id[record.event.event_id].append(record)
+        if record.noise_kind not in {"normal", "malformed", "schema_changed"}:
+            errors.append(f"unknown noise kind {record.noise_kind!r}")
+        value = record.wire_value
+        if record.noise_kind == "malformed":
+            try:
+                json.loads(value)
+            except (ValueError, UnicodeDecodeError):
+                pass
+            else:
+                errors.append(
+                    f"malformed record {record.event.event_id} parsed as valid JSON"
+                )
+            continue
+        if record.noise_kind == "schema_changed":
+            try:
+                data = json.loads(value)
+            except (ValueError, UnicodeDecodeError):
+                errors.append(
+                    f"schema-changed record {record.event.event_id} is not valid JSON"
+                )
+            else:
+                if not isinstance(data, dict):
+                    errors.append(
+                        f"schema-changed record {record.event.event_id} is not an object"
+                    )
+                elif (
+                    config is not None
+                    and data.get("schema_version") == config.schema_version
+                ):
+                    errors.append(
+                        f"schema-changed record {record.event.event_id} kept schema_version"
+                    )
+            continue
+        try:
+            parsed = parse_event(record.topic, value)
+        except Exception as exc:  # noqa: BLE001 - report validation failures as strings
+            errors.append(
+                f"record {record.event.event_id} failed parsing: {exc}"
+            )
+        else:
+            if parsed != record.event:
+                errors.append(
+                    f"record {record.event.event_id} wire value disagrees with envelope"
+                )
+
+    for event_id, group in by_event_id.items():
+        if len(group) == 1:
+            if group[0].duplicate:
+                errors.append(f"duplicate record {event_id} has no original")
+            continue
+        originals = [record for record in group if not record.duplicate]
+        if len(originals) != 1:
+            errors.append(
+                f"event {event_id} has {len(originals)} non-duplicate records"
+            )
+            continue
+        original = originals[0]
+        for duplicate in group:
+            if duplicate is original:
+                continue
+            if not duplicate.duplicate:
+                errors.append(f"event {event_id} duplicate is not marked")
+            if duplicate.topic != original.topic or duplicate.key != original.key:
+                errors.append(f"duplicate event {event_id} changed topic or key")
+            if duplicate.wire_value != original.wire_value:
+                errors.append(f"duplicate event {event_id} changed wire value")
+            if duplicate.event != original.event:
+                errors.append(f"duplicate event {event_id} changed envelope")
+    return errors

@@ -220,6 +220,67 @@ cheaters:
   info_kill_bonus: 0.15
   info_survival_bonus: 0.5
 
+purchases:
+  enabled: true
+  session_purchase_probability: 0.04
+  max_purchases_per_session: 3
+  plan_multipliers:
+    free: 1.0
+    plus: 2.5
+  activity_multipliers:
+    casual: 0.6
+    regular: 1.0
+    core: 1.8
+    whale: 3.0
+  refund_probability: 0.02
+  refund_delay_min_minutes: 15
+  refund_delay_max_minutes: 1440
+  default_currency: USD
+  currency_by_region:
+    eu-west: EUR
+    na-east: USD
+    na-west: USD
+    ap-southeast: SGD
+  payment_methods:
+    - {name: card, weight: 0.70}
+    - {name: wallet, weight: 0.22}
+    - {name: store_credit, weight: 0.08}
+  refund_reasons:
+    - {name: requested, weight: 0.60}
+    - {name: accidental, weight: 0.30}
+    - {name: fraud, weight: 0.10}
+  skus:
+    - {sku: skin_rare, product_type: cosmetic, weight: 0.45, min_price_cents: 499, max_price_cents: 999}
+    - {sku: battle_pass, product_type: season_pass, weight: 0.25, min_price_cents: 999, max_price_cents: 1999}
+    - {sku: currency_pack, product_type: currency, weight: 0.20, min_price_cents: 199, max_price_cents: 4999}
+    - {sku: cosmetic_bundle, product_type: cosmetic, weight: 0.10, min_price_cents: 1499, max_price_cents: 2999}
+
+reports:
+  enabled: true
+  report_probability: 0.02
+  cheater_target_weight: 6.0
+  cheater_report_multiplier: 10.0
+  delay_min_seconds: 30
+  delay_max_seconds: 600
+  reason_weights:
+    - {name: griefing, weight: 0.45}
+    - {name: abusive_chat, weight: 0.35}
+    - {name: other, weight: 0.20}
+  cheater_reason_weights:
+    - {name: aimbot, weight: 0.55}
+    - {name: wallhack, weight: 0.35}
+    - {name: other, weight: 0.10}
+
 delivery:
   min_ingest_delay_ms: 40
   max_ingest_delay_ms: 600
+  duplicate_probability: 0.005
+  duplicate_delay_min_ms: 100
+  duplicate_delay_max_ms: 3000
+  late_flush_probability: 0.01
+  late_flush_min_seconds: 120
+  late_flush_max_seconds: 3600
+  clock_skew_probability: 0.01
+  clock_skew_max_ms: 2000
+  malformed_probability: 0.0002
+  schema_change_probability: 0.0002

@@ -16,6 +16,13 @@ class Record:
     topic: str
     key: str
     event: EventEnvelope[Any]
+    value: bytes | None = None
+    noise_kind: str = "normal"
+    duplicate: bool = False
+
+    @property
+    def wire_value(self) -> bytes:
+        return self.value if self.value is not None else serialize_event(self.event)
 
 
 class Sink(Protocol):
@@ -80,7 +87,7 @@ class FileSink:
             path.parent.mkdir(parents=True, exist_ok=True)
             handle = path.open("ab")
             self._handles[path] = handle
-        handle.write(serialize_event(record.event))
+        handle.write(record.wire_value)
         handle.write(b"\n")
         self._published += 1
 
@@ -138,7 +145,7 @@ class KafkaSink:
             raise RuntimeError("sink is closed")
         options = {
             "key": record.key.encode("utf-8"),
-            "value": serialize_event(record.event),
+            "value": record.wire_value,
             "timestamp": int(record.event.ingest_time.timestamp() * 1000),
             "on_delivery": self._on_delivery,
         }

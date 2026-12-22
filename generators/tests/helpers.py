@@ -133,6 +133,8 @@ def tiny_config(**overrides: Any) -> ScenarioConfig:
             },
             "gameplay": {"enabled": False},
             "cheaters": {"enabled": False},
+            "purchases": {"enabled": False},
+            "reports": {"enabled": False},
             "incidents": [],
         }
     )
