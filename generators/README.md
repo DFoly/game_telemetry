@@ -1,6 +1,6 @@
 # Synthetic telemetry generator
 
-Current scope: build-order steps 1, 2, 3, 4 and 5.
+Current scope: build-order steps 1 through 6 complete.
 
 - Deterministic dimensions and hidden player attributes
 - Clock, priority-queue scheduler, wall-clock/fast pacing
@@ -27,11 +27,12 @@ Current scope: build-order steps 1, 2, 3, 4 and 5.
   same event ID, producer clock skew, malformed JSON and schema-changed records
 - Validation helpers and tests for session, matchmaking, server, gameplay,
   cheater-separation, purchase, report and delivery-noise invariants
+- Backfill tooling: Hive-partitioned dump validation and canonical replay to
+  Kafka, plus an all-topic Kafka smoke test with strict and noisy modes
 
-Remaining after this step: the final runners/validation pass (full-topic Kafka
-smoke and replay/backfill checks). Movement is deliberately not simulated: there
-are no `position_sample` events, coordinates or movement checks; cheating scope
-is aim and information advantages only.
+Movement is deliberately not simulated: there are no `position_sample` events,
+coordinates or movement checks; cheating scope is aim and information advantages
+only.
 
 ## Files
 
@@ -51,9 +52,10 @@ is aim and information advantages only.
 | `purchases.py` | In-session purchase and delayed refund scheduling |
 | `reports.py` | Post-match player reports correlated with hidden cheater truth |
 | `servers.py` | Server runtime capacity, selection, incidents and metric snapshots |
-| `sinks.py` | Hive-partitioned JSONL, Kafka and in-memory sinks (wire values support malformed/schema-changed records) |
+| `sinks.py` | Hive-partitioned JSONL, Kafka and in-memory sinks; raw replay support and wire values for malformed/schema-changed records |
 | `runner.py` | Wires a scenario, world, session planning, server metrics and sink together |
-| `smoke.py` | Temporary-topic Kafka end-to-end smoke test |
+| `backfill.py` | Hive dump reader/summary, full validation and canonical replay to Kafka |
+| `smoke.py` | Temporary-topic all-topic Kafka smoke test (strict or noisy) |
 | `validation.py` | Lifecycle invariants, CCU, retention, match, capacity, metrics, gameplay, purchase, report and noise checks |
 | `producer.py` | CLI entry point |
 | `scenarios/demo.yaml` | Default scenario |
@@ -70,6 +72,17 @@ uv run python -m generators simulate \
   --duration-hours 2 \
   --output-dir data/raw
 
+# Validate a Hive-partitioned file dump against a scenario config
+uv run python -m generators validate-dump \
+  --input-dir data/raw \
+  --config generators/scenarios/demo.yaml
+
+# Replay parseable records from a file dump to Kafka with original keys/timestamps
+uv run python -m generators replay-dump \
+  --input-dir data/raw \
+  --config generators/scenarios/demo.yaml \
+  --bootstrap-servers localhost:9094
+
 # Produce to Kafka (all events as fast as possible)
 uv run python -m generators simulate \
   --sink kafka \
@@ -83,8 +96,11 @@ uv run python -m generators simulate \
   --duration-hours 0.25 \
   --speed 1
 
-# Kafka end-to-end smoke: create a temporary topic, produce, consume, validate, delete
+# Strict Kafka end-to-end smoke across all six topics
 uv run python -m generators smoke-kafka
+
+# Noisy smoke: also verify duplicates, late flushes, malformed JSON and schema changes
+uv run python -m generators smoke-kafka --noise
 ```
 
 `--speed 0` is as fast as possible. `--speed 1` is wall-clock speed; values above
@@ -161,6 +177,30 @@ Use `uv run python -m generators simulate --help` for all override options.
   default to safe values; test helpers disable purchases/reports and noise, while
   the demo scenario enables low-rate noise.
 
+## Backfill, replay and smoke checks
+
+- `simulate --sink file` is the historical backfill path: deterministic,
+  Hive-partitioned JSONL under `topic=<topic>/dt=YYYY-MM-DD/` into a bronze-like
+  directory. Writing the same scenario and run ID to fresh output directories
+  produces byte-identical files, including noisy wire values.
+- `validate-dump` reads every JSONL line back, checks Hive layout/partition
+  dates, producer/schema/window rules, duplicate identity and cross-topic
+  invariants (sessions, matches, capacity, metrics, gameplay, purchases,
+  reports). Malformed/schema-changed/duplicate records are accepted only when
+  the scenario config enables the corresponding delivery noise.
+- `replay-dump` replays every parseable record to Kafka using the canonical key
+  derived from its topic/payload and the original `ingest_time` timestamp.
+  Corrupt wire values are skipped and counted because they have no trustworthy
+  key/timestamp.
+- `smoke-kafka` creates temporary topics for all six event families, runs a
+  short deterministic scenario, consumes every produced record and validates
+  topic, key, producer, ingest timestamp and required event types. `--noise`
+  additionally requires and checks duplicates, malformed JSON and
+  schema-changed records.
+- `--speed 0` runs as fast as possible, `--speed 1` follows wall-clock pacing
+  after warm-up, and larger values accelerate. Warm-up is never published and
+  events are clipped at the publish window even while pacing.
+
 ## Output semantics
 
 - Topics: `session_events`, `match_events`, `gameplay_events`, `purchases`,
@@ -229,8 +269,16 @@ Use `uv run python -m generators simulate --help` for all override options.
   duplicate event-ID/value consistency
 - `delivery_noise_summary(records, config=None)` — counts normal, duplicate,
   malformed, schema-changed and late records
+- `validate_backfill_dump(dump_or_path, config=None, dims=None)` — validates a
+  Hive dump's layout, partitions, noise allowances, duplicate identity and all
+  topic invariants
+- `read_backfill_dump(path, config=None)` and `backfill_summary(dump)` — read a
+  dump, classify normal/malformed/schema-changed lines and summarise it
+- `replay_backfill_dump(dump_or_path, sink, config=None)` — replay parseable
+  records with original key and ingest timestamp
 - Existing validators accept `allow_duplicates=True` for at-least-once delivery
-  checks.
+  checks; partial-window match checks also tolerate clipped or corrupted roster
+  events when `require_complete=False`.
 
 The scenario tests cover complete session lifecycles, heartbeat cadence, a
 local-evening CCU peak across a non-UTC timezone, decaying D1/D7/D30 retention
@@ -240,5 +288,8 @@ metrics and healthy-server preference, capacity-factor limits on new matches,
 gameplay contracts and match lifecycle consistency, skill-driven accuracy and
 kill separation, aim/information cheater telemetry separation, hidden-truth and
 geometry non-leakage, purchase/refund linkage and reports targeting cheaters
-more often, all delivery-noise categories and wire persistence, and
-byte-for-byte reproducibility across all topics including noisy wire values.
+more often, all delivery-noise categories and wire persistence, all-topic
+validation, Hive backfill read-back and byte-for-byte reproducibility, canonical
+dump replay, unexpected-noise detection, strict/noisy Kafka smoke message
+validation, Kafka ingest timestamps and duplicate identity, accelerated/live
+pacing parity, and dump validation through the CLI.

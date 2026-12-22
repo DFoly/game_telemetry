@@ -1107,6 +1107,16 @@ def validate_report_events(
                 end_times.get(match_id, match_event.event_time),
                 match_event.event_time,
             )
+    if dims is not None:
+        expected_players_by_mode = {
+            mode.mode: 2 * mode.max_team_size for mode in dims.modes
+        }
+    elif config is not None:
+        expected_players_by_mode = {
+            mode.mode: 2 * mode.max_team_size for mode in config.modes
+        }
+    else:
+        expected_players_by_mode = {}
 
     allowed_reasons = (
         {
@@ -1141,13 +1151,22 @@ def validate_report_events(
                     f"report {event.event_id} references incomplete match {payload.match_id}"
                 )
             continue
+        end_time = end_times.get(payload.match_id)
+        expected_players = expected_players_by_mode.get(payload.mode)
+        partial_match = not require_complete and (
+            end_time is None
+            or (
+                expected_players is not None
+                and len(players_in_match) < expected_players
+            )
+        )
         reporter = players_in_match.get(payload.reporter_id)
         target = players_in_match.get(payload.target_id)
-        if reporter is None:
+        if reporter is None and not partial_match:
             errors.append(
                 f"report {event.event_id} reporter outside match {payload.match_id}"
             )
-        if target is None:
+        if target is None and not partial_match:
             errors.append(
                 f"report {event.event_id} target outside match {payload.match_id}"
             )
@@ -1163,7 +1182,6 @@ def validate_report_events(
                     errors.append(
                         f"report {event.event_id} changed {field} for match {payload.match_id}"
                     )
-        end_time = end_times.get(payload.match_id)
         if end_time is not None and event.event_time < end_time:
             errors.append(
                 f"report {event.event_id} happened before match {payload.match_id} ended"

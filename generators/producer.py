@@ -6,6 +6,12 @@ import argparse
 import os
 from collections.abc import Sequence
 
+from .backfill import (
+    backfill_summary,
+    read_backfill_dump,
+    replay_backfill_dump,
+    validate_backfill_dump,
+)
 from .config import ScenarioConfig, load_config, parse_start_time
 from .runner import run_simulation
 from .sinks import FileSink, KafkaSink
@@ -42,10 +48,30 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     smoke = subparsers.add_parser(
-        "smoke-kafka", help="produce and consume a temporary Kafka topic end to end"
+        "smoke-kafka",
+        help="produce and consume temporary Kafka topics for every event family",
     )
     smoke.add_argument("--bootstrap-servers", default=DEFAULT_BOOTSTRAP_SERVERS)
-    smoke.add_argument("--timeout-seconds", type=float, default=30.0)
+    smoke.add_argument("--timeout-seconds", type=float, default=60.0)
+    smoke.add_argument(
+        "--noise",
+        action="store_true",
+        help="also exercise duplicates, late data, malformed JSON and schema changes",
+    )
+
+    validate = subparsers.add_parser(
+        "validate-dump", help="validate a Hive-partitioned JSONL backfill dump"
+    )
+    validate.add_argument("--input-dir", default="data/raw")
+    validate.add_argument("--config", help="YAML scenario path used to create the dump")
+
+    replay = subparsers.add_parser(
+        "replay-dump", help="replay a validated JSONL dump to Kafka"
+    )
+    replay.add_argument("--input-dir", default="data/raw")
+    replay.add_argument("--config", help="YAML scenario path used to create the dump")
+    replay.add_argument("--bootstrap-servers", default=DEFAULT_BOOTSTRAP_SERVERS)
+    replay.add_argument("--topic-prefix", default="")
     return parser
 
 
@@ -92,8 +118,55 @@ def _simulate(args: argparse.Namespace) -> int:
 
 
 def _smoke(args: argparse.Namespace) -> int:
-    delivered = run_kafka_smoke(args.bootstrap_servers, timeout_seconds=args.timeout_seconds)
-    print(f"PASS: produced and consumed {delivered} session events via Kafka")
+    delivered = run_kafka_smoke(
+        args.bootstrap_servers,
+        timeout_seconds=args.timeout_seconds,
+        noisy=args.noise,
+    )
+    mode = "noisy" if args.noise else "strict"
+    print(f"PASS: produced and consumed {delivered} {mode} records across all topics")
+    return 0
+
+
+def _validate_dump(args: argparse.Namespace) -> int:
+    config = load_config(args.config)
+    dump = read_backfill_dump(args.input_dir, config)
+    summary = backfill_summary(dump)
+    print(
+        f"dump {dump.root}: {summary.files} files, {summary.records} records, "
+        f"topics {summary.by_topic}"
+    )
+    print(
+        f"noise: normal={summary.normal} duplicates={summary.duplicates} "
+        f"malformed={summary.malformed} schema_changed={summary.schema_changed} "
+        f"invalid={summary.invalid}"
+    )
+    errors = validate_backfill_dump(dump, config)
+    if errors:
+        print(f"FAIL: {len(errors)} validation error(s)")
+        for error in errors[:20]:
+            print(f"- {error}")
+        return 1
+    print("PASS: dump is valid")
+    return 0
+
+
+def _replay_dump(args: argparse.Namespace) -> int:
+    config = load_config(args.config)
+    dump = read_backfill_dump(args.input_dir, config)
+    sink = KafkaSink(
+        args.bootstrap_servers,
+        client_id=f"game-telemetry-replay-{config.producer_id}",
+        topic_prefix=args.topic_prefix,
+    )
+    try:
+        summary = replay_backfill_dump(dump, sink, config)
+    finally:
+        sink.close()
+    print(
+        f"PASS: replayed {summary.replayed} records from {summary.files} files "
+        f"to {args.bootstrap_servers} (skipped {summary.skipped_corrupt} corrupt)"
+    )
     return 0
 
 
@@ -104,6 +177,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _simulate(args)
         if args.command == "smoke-kafka":
             return _smoke(args)
+        if args.command == "validate-dump":
+            return _validate_dump(args)
+        if args.command == "replay-dump":
+            return _replay_dump(args)
     except KeyboardInterrupt:
         return 130
     return 2

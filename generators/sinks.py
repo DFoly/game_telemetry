@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -27,6 +27,21 @@ class Record:
 
 class Sink(Protocol):
     def publish(self, record: Record) -> None: ...
+
+    def close(self) -> None: ...
+
+
+class RawSink(Protocol):
+    """A sink that can replay an already-serialised Kafka record."""
+
+    def publish_raw(
+        self,
+        *,
+        topic: str,
+        key: str | None,
+        value: bytes,
+        timestamp: datetime,
+    ) -> None: ...
 
     def close(self) -> None: ...
 
@@ -141,21 +156,37 @@ class KafkaSink:
             self._delivered += 1
 
     def publish(self, record: Record) -> None:
+        self.publish_raw(
+            topic=record.topic,
+            key=record.key,
+            value=record.wire_value,
+            timestamp=record.event.ingest_time,
+        )
+
+    def publish_raw(
+        self,
+        *,
+        topic: str,
+        key: str | None,
+        value: bytes,
+        timestamp: datetime,
+    ) -> None:
         if self._closed:
             raise RuntimeError("sink is closed")
-        options = {
-            "key": record.key.encode("utf-8"),
-            "value": record.wire_value,
-            "timestamp": int(record.event.ingest_time.timestamp() * 1000),
+        options: dict[str, Any] = {
+            "value": value,
+            "timestamp": int(timestamp.timestamp() * 1000),
             "on_delivery": self._on_delivery,
         }
-        topic = self.topic_prefix + record.topic
+        if key is not None:
+            options["key"] = key.encode("utf-8")
+        topic_name = self.topic_prefix + topic
         try:
-            self._producer.produce(topic, **options)
+            self._producer.produce(topic_name, **options)
         except BufferError:
             # Local queue filled up: serve callbacks and retry once.
             self._producer.poll(0.5)
-            self._producer.produce(topic, **options)
+            self._producer.produce(topic_name, **options)
         self._producer.poll(0)
 
     def close(self) -> None:

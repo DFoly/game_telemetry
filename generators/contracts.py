@@ -450,3 +450,20 @@ def parse_event(topic: str, raw: bytes | str) -> EventEnvelope[Any]:
     if topic == SERVER_METRICS_TOPIC:
         return parse_server_metrics_event(raw)
     raise ValueError(f"unknown topic: {topic!r}")
+
+
+def event_key(topic: str, event: EventEnvelope[Any]) -> str:
+    """Return the canonical Kafka key for an event topic."""
+
+    if topic == REPORTS_TOPIC:
+        return getattr(event.payload, "reporter_id")
+    if topic == SERVER_METRICS_TOPIC:
+        return getattr(event.payload, "server_id")
+    if topic in {
+        SESSION_TOPIC,
+        MATCH_TOPIC,
+        GAMEPLAY_TOPIC,
+        PURCHASES_TOPIC,
+    }:
+        return getattr(event.payload, "player_id")
+    raise ValueError(f"unknown topic: {topic!r}")
