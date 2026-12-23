@@ -13,8 +13,9 @@ dependencies = [
 dev = [
     "boto3>=1.45.5",
     "psycopg[binary]>=3.3.10",
+    "pyspark==4.1.4",
     "pytest>=9.2.0",
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["generators/tests"]
+testpaths = ["generators/tests", "spark/tests"]
