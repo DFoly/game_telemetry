@@ -27,6 +27,7 @@ from generators.contracts import (
 )
 
 SUPPORTED_SCHEMA_VERSION = 1
+PARSER_VERSION = "1"
 
 _EVENT_CLASSES = {
     SESSION_TOPIC: SESSION_EVENT_CLASSES,

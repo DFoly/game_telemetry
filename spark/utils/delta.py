@@ -1,0 +1,68 @@
+"""Delta table setup and idempotent append helpers."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql.types import StructType
+
+
+@dataclass(frozen=True, slots=True)
+class DeltaTableSpec:
+    """The physical contract for a Delta table managed by a job."""
+
+    path: str
+    ddl: str
+    schema: StructType
+    append_only: bool = True
+
+
+def transaction_app_id(role: str, stream_id: str, subject: str) -> str:
+    """Build an application ID scoped to one table role and stream lineage."""
+
+    return f"{role}:{stream_id}:{subject}"
+
+
+def _delta_identifier(path: str) -> str:
+    return f"delta.`{path.replace('`', '``')}`"
+
+
+def ensure_delta_table(spark: SparkSession, table: DeltaTableSpec) -> None:
+    """Create the table if needed, enforce its properties, and check its schema."""
+
+    identifier = _delta_identifier(table.path)
+    spark.sql(
+        f"CREATE TABLE IF NOT EXISTS {identifier} ({table.ddl}) USING DELTA"
+    )
+    if table.append_only:
+        spark.sql(
+            f"ALTER TABLE {identifier} "
+            "SET TBLPROPERTIES ('delta.appendOnly' = 'true')"
+        )
+
+    actual_schema = spark.read.format("delta").load(table.path).schema
+    expected = [(field.name, field.dataType) for field in table.schema]
+    actual = [(field.name, field.dataType) for field in actual_schema]
+    if actual != expected:
+        raise RuntimeError(
+            f"existing Delta table {table.path} does not match the job schema"
+        )
+
+
+def append_idempotent(
+    frame: DataFrame,
+    path: str,
+    *,
+    app_id: str,
+    batch_id: int,
+) -> None:
+    """Append one batch once, even when Spark retries the same batch ID."""
+
+    (
+        frame.write.format("delta")
+        .mode("append")
+        .option("txnAppId", app_id)
+        .option("txnVersion", str(batch_id))
+        .save(path)
+    )

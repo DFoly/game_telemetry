@@ -84,7 +84,7 @@ Notes:
 | Generator | Emits session events; match/gameplay/etc. later | Built (v0) |
 | Kafka (KRaft) | Event bus, one broker for now | Built |
 | MinIO + Delta Lake | Lakehouse storage, checkpoint location | Built (smoke test) |
-| Spark (streaming) | Kafka → Bronze Delta smoke job | Built (smoke test) |
+| Spark (streaming) | Kafka → Bronze Delta ingestion with strict parsing and DLQ | Implemented (Step 3) |
 | Spark (batch) | Batch smoke job triggered by Airflow | Built (smoke test) |
 | Airflow | Orchestration, smoke DAG | Scaffolded |
 | Postgres | Dimensions today; serving store | Running |

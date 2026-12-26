@@ -1,6 +1,7 @@
 """Shared Spark schemas and the strict parser for generator events."""
 
 from .parser import (
+    PARSER_VERSION,
     SUPPORTED_SCHEMA_VERSION,
     ParseFailure,
     ParseReason,
@@ -17,6 +18,7 @@ from .schemas import (
 
 __all__ = [
     "ENVELOPE_FIELDS",
+    "PARSER_VERSION",
     "PAYLOAD_SCHEMAS",
     "SUPPORTED_SCHEMA_VERSION",
     "TOPIC_SCHEMAS",

@@ -5,7 +5,8 @@ COMPOSE_CORE = docker compose --env-file .env -f compose/core.yml
 COMPOSE_ALL  = docker compose --env-file .env -f compose/core.yml -f compose/airflow.yml
 
 .PHONY: up-core up-airflow up-all down nuke ps logs \
-        smoke-kafka smoke-minio smoke-postgres smoke-spark smoke-airflow smoke-all
+        smoke-kafka smoke-minio smoke-postgres smoke-spark smoke-airflow smoke-all \
+        stream-bronze
 
 up-core:
 	$(COMPOSE_CORE) up -d --build
@@ -43,3 +44,6 @@ smoke-airflow:
 	docker exec airflow-scheduler airflow dags test smoke_spark_batch
 
 smoke-all: smoke-kafka smoke-minio smoke-postgres smoke-spark smoke-airflow
+
+stream-bronze:
+	TOPIC="$(TOPIC)" ONCE="$(ONCE)" bash scripts/stream_bronze.sh
