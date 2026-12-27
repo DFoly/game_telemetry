@@ -1,0 +1,109 @@
+# Deterministic Step 4 recovery fixture.
+# Every line is replayable: duplicates and late delivery are enabled, while
+# malformed JSON and schema changes are disabled so the full dump is expected
+# in Bronze. The 80-player, 3-hour window keeps every topic above the 10-record
+# partial batch cap used by the kill/restart verification.
+seed: 7
+producer_id: sim-verify
+start_time: "2026-01-05T18:00:00Z"
+duration_hours: 3.0
+warmup_minutes: 0
+schema_version: 1
+
+regions:
+  - name: smoke
+    timezone: UTC
+    weight: 1.0
+    countries: [DE]
+    server_count: 1
+    server_capacity: 100
+platforms:
+  - {name: pc, weight: 1.0, operating_systems: [Linux]}
+client_versions:
+  - {name: "1.0.0", weight: 1.0}
+modes:
+  - {game_id: arena, mode: casual_5v5, max_team_size: 5, ranked: false, weight: 1.0}
+
+population:
+  existing_players: 80
+  history_days: 3
+  signups_per_day: 0.0
+  secondary_device_probability: 0.0
+  plan_weights:
+    - {name: free, weight: 0.8}
+    - {name: plus, weight: 0.2}
+  birth_year_buckets: ["1990-1999"]
+activity_tiers:
+  - {name: all, weight: 1.0, daily_play_probability: 1.0, session_count_probs: [1.0]}
+lifetime_segments:
+  - {name: smoke, weight: 1.0, min_days: 5, max_days: 5}
+session:
+  min_minutes: 15.0
+  median_minutes: 25.0
+  sigma: 0.25
+  max_minutes: 40.0
+  heartbeat_interval_seconds: 60.0
+  heartbeat_jitter_seconds: 1.0
+  rest_min_seconds: 60.0
+  rest_max_seconds: 120.0
+hour_weights: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0]
+weekend_activity_multiplier: 1.0
+
+delivery:
+  min_ingest_delay_ms: 1
+  max_ingest_delay_ms: 20
+  duplicate_probability: 0.05
+  duplicate_delay_min_ms: 50
+  duplicate_delay_max_ms: 500
+  late_flush_probability: 0.03
+  late_flush_min_seconds: 60.0
+  late_flush_max_seconds: 180.0
+  clock_skew_probability: 0.03
+  clock_skew_max_ms: 500
+  malformed_probability: 0.0
+  schema_change_probability: 0.0
+
+matchmaking:
+  enabled: true
+  queue_probability: 1.0
+  queue_delay_min_seconds: 0.0
+  queue_delay_max_seconds: 5.0
+  post_match_delay_min_seconds: 5.0
+  post_match_delay_max_seconds: 30.0
+  tick_seconds: 1.0
+  skill_window_initial: 10.0
+  skill_window_max: 10.0
+  skill_window_expansion_per_second: 0.0
+  max_queue_seconds: 600.0
+  match_start_delay_seconds: 1.0
+  match_duration_min_seconds: 240.0
+  match_duration_max_seconds: 360.0
+gameplay:
+  enabled: true
+  engagements_per_player_minute: 0.8
+  item_use_per_player_minute: 0.5
+cheaters:
+  enabled: true
+  prevalence: 0.15
+purchases:
+  enabled: true
+  session_purchase_probability: 0.35
+  max_purchases_per_session: 2
+  plan_multipliers: {free: 1.0, plus: 2.0}
+  activity_multipliers: {all: 1.0}
+  refund_probability: 0.5
+  refund_delay_min_minutes: 1.0
+  refund_delay_max_minutes: 10.0
+  default_currency: USD
+  currency_by_region: {smoke: USD}
+reports:
+  enabled: true
+  report_probability: 0.35
+  cheater_target_weight: 5.0
+  cheater_report_multiplier: 5.0
+  delay_min_seconds: 5.0
+  delay_max_seconds: 60.0
+server_metrics:
+  enabled: true
+  interval_seconds: 60.0
+incidents: []

@@ -59,6 +59,7 @@ only.
 | `validation.py` | Lifecycle invariants, CCU, retention, match, capacity, metrics, gameplay, purchase, report and noise checks |
 | `producer.py` | CLI entry point |
 | `scenarios/demo.yaml` | Default scenario |
+| `scenarios/verify_step4.yaml` | Deterministic Step 4 backfill/recovery verification fixture |
 
 ## Run
 

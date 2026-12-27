@@ -90,3 +90,13 @@ check, select `(topic, partition, offset)` from both tables:
 
 The Kafka DLQ is verified separately with headers intact. Delay making the Kafka
 DLQ assertion until the `ONCE=1` run has exited.
+
+## Backfill and recovery verification
+
+See [bronze-recovery-verification.md](bronze-recovery-verification.md) for the
+Step 4 file-dump reconciliation and kill/restart acceptance run. Use
+`make verify-bronze`; the fixture deliberately enables source duplicates and
+disables malformed/schema-changed wire values so every dump record is
+replayable. Stream tuning arguments are available through
+`MAX_OFFSETS_PER_TRIGGER` and `TRIGGER_INTERVAL` when invoking
+`make stream-bronze`.

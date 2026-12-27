@@ -6,7 +6,7 @@ COMPOSE_ALL  = docker compose --env-file .env -f compose/core.yml -f compose/air
 
 .PHONY: up-core up-airflow up-all down nuke ps logs \
         smoke-kafka smoke-minio smoke-postgres smoke-spark smoke-airflow smoke-all \
-        stream-bronze
+        stream-bronze verify-bronze
 
 up-core:
 	$(COMPOSE_CORE) up -d --build
@@ -46,4 +46,10 @@ smoke-airflow:
 smoke-all: smoke-kafka smoke-minio smoke-postgres smoke-spark smoke-airflow
 
 stream-bronze:
-	TOPIC="$(TOPIC)" ONCE="$(ONCE)" bash scripts/stream_bronze.sh
+	TOPIC="$(TOPIC)" ONCE="$(ONCE)" \
+	MAX_OFFSETS_PER_TRIGGER="$(MAX_OFFSETS_PER_TRIGGER)" \
+	TRIGGER_INTERVAL="$(TRIGGER_INTERVAL)" \
+	bash scripts/stream_bronze.sh
+
+verify-bronze:
+	uv run python scripts/verify_bronze_recovery.py $(if $(CONFIG),--config "$(CONFIG)",)

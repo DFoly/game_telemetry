@@ -6,6 +6,8 @@ set +a
 
 TOPIC="${TOPIC:-}"
 ONCE="${ONCE:-0}"
+MAX_OFFSETS_PER_TRIGGER="${MAX_OFFSETS_PER_TRIGGER:-}"
+TRIGGER_INTERVAL="${TRIGGER_INTERVAL:-}"
 PACKAGES="org.apache.spark:spark-sql-kafka-0-10_2.13:4.1.4,io.delta:delta-spark_2.13:4.3.0,org.apache.hadoop:hadoop-aws:3.4.1"
 
 ARGS=()
@@ -14,6 +16,12 @@ if [[ -n "$TOPIC" ]]; then
 fi
 if [[ "$ONCE" == "1" ]]; then
   ARGS+=(--once)
+fi
+if [[ -n "$MAX_OFFSETS_PER_TRIGGER" ]]; then
+  ARGS+=(--max-offsets-per-trigger "$MAX_OFFSETS_PER_TRIGGER")
+fi
+if [[ -n "$TRIGGER_INTERVAL" ]]; then
+  ARGS+=(--trigger-interval "$TRIGGER_INTERVAL")
 fi
 
 exec docker exec \
