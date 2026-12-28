@@ -12,7 +12,7 @@ In this platform, the synthetic generator simulates at-least-once duplicates (re
 1. Every event carries a deterministic `event_id` generated as a UUIDv5 from `(producer_id, topic, natural_key)`. Examples of natural keys include `<session_id>:heartbeat:<seq>`, `<match_id>:<player_id>:match_found`, and `<server_id>:<timestamp>`.
 2. Retries, simulated duplicates, and backfill replays reuse the exact same `event_id`, Kafka key, wire payload, and Kafka timestamp.
 3. The Bronze layer remains append-only and preserves duplicate records alongside Kafka metadata (`topic`, `partition`, `offset`, `timestamp`) for auditability and replay.
-4. The Silver layer is responsible for deduplication on `event_id`, using Spark Structured Streaming watermarks (`dropDuplicatesWithinWatermark`) for streaming and Delta `MERGE` for batch backfills.
+4. The Silver layer is responsible for deduplication on `event_id`, using deterministic in-batch deduplication plus Delta `MERGE` (`WHEN NOT MATCHED THEN INSERT`) on `event_id`. Streaming late classification uses a persisted high watermark on `event_time`; batch backfills converge on the same table contract.
 
 ## Alternatives considered
 - **Random UUIDv4 per emission:** Simpler to generate, but retries and replays produce different IDs, forcing brittle composite-key deduplication downstream.
@@ -20,6 +20,6 @@ In this platform, the synthetic generator simulates at-least-once duplicates (re
 - **Deduplicating in Bronze:** Breaks the raw, immutable audit log and makes it harder to debug upstream duplicate rates.
 
 ## Consequences
-- **Idempotent reprocessing:** Replaying a file dump or restarting a failed Spark job is safe as long as Silver deduplicates on `event_id`.
+- **Idempotent reprocessing:** Replaying a file dump or restarting a failed Spark job is safe because Silver ignores existing `event_id` values before classifying new late candidates.
 - **Natural-key discipline:** Every new event type must define a collision-free natural key; a poorly chosen key will silently collapse distinct events.
-- **State management cost:** Streaming deduplication requires state storage bounded by a watermark. Duplicates arriving after the watermark window expires will pass through streaming and must be cleaned up by the daily batch rebuild.
+- **Watermark contract:** New `event_id` values older than the persisted Silver high watermark minus the configured allowance are routed to quarantine (`failed_stage=late`) instead of being dropped or merged.

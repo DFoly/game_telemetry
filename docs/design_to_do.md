@@ -39,10 +39,27 @@ Status: done. `make topics` (and `make topics CHECK=1`) manages the contract in
 
 ## Step 5: Silver layer
 
-1. Deduplicate by `event_id` using `dropDuplicatesWithinWatermark` or a Delta `MERGE`. Set the watermark on `event_time`, sized from the generator's late-data settings.
+1. Deduplicate by `event_id` using deterministic in-batch deduplication and Delta `MERGE`. Set the watermark on `event_time`, sized from the generator's late-data settings.
 2. Add validation rules (non-negative values, required fields) and route failures to the DLQ.
 3. Write one silver table per topic, partitioned by event date.
 4. Test with `--noise` on. Done when silver has zero duplicate `event_id` values.
+
+Status: done (2026-12-28). Silver reads Bronze Delta tables per topic with
+checkpoints at `s3a://checkpoints/silver/<topic>`, writes typed flattened
+tables at `s3a://silver/<topic>` partitioned by `dt` (`DATE` from UTC
+`event_time`), and uses deterministic `row_number` dedup plus Delta `MERGE`
+(`WHEN NOT MATCHED THEN INSERT`) on `event_id`. Existing IDs are ignored before
+late classification; the persisted Silver max `event_time` minus the
+configurable watermark delay (default `2 hours`) sends new late IDs to
+per-topic quarantine tables at `s3a://silver/_dlq/<topic>` with shared schema
+and `failed_stage` values `parse`, `validation`, and `late`. Silver-only
+validation adds `ingest_time >= event_time` and server-metrics capacity and
+occupancy invariants. Failures publish to Kafka `dlq` only after quarantine
+Delta writes succeed. `make stream-silver` and `make verify-silver` provide the
+commands; the verifier's deterministic noisy fixture (including duplicate,
+malformed, schema-changed, crafted validation, and crafted late records)
+passed with 4,248 unique Silver records, zero duplicate IDs, and exact
+quarantine/DLQ reconciliation. See [silver-ingestion.md](silver-ingestion.md).
 
 ## Step 6: Dimensions into Postgres
 

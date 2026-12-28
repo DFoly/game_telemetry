@@ -23,9 +23,11 @@ game**: real-time CCU/matchmaking/server health, daily retention and
 monetisation reporting, and detection of aim/information cheating.
 
 Status note: the generator, validators, file backfill and Kafka replay tooling
-are implemented. The Delta table layout in section 5 is the target ingestion
-contract; the current Spark streaming job is only a Kafka-to-Delta smoke test
-and does not yet implement these tables.
+are implemented. Bronze ingestion (including per-topic DLQ tables and Kafka
+`dlq` publishing) is implemented in Step 3, and the typed, deduplicated,
+partitioned Silver layer with watermark quarantine is implemented in Step 5.
+The Gold tables described in section 5 remain the target contract for later
+steps.
 
 ### Design principles
 
@@ -456,9 +458,10 @@ Generator / replay
 Kafka (six event topics) ──► Spark Structured Streaming
                                       │
                                       ├─ Bronze Delta (raw, per topic)
-                                      ├─ parse / validate / dedup / watermark
-                                      │       └─ bad rows ──► Kafka DLQ + silver.dead_letter_events
-                                      ├─ Silver Delta (typed, one row per event_id)
+                                      │       └─ parse failures ──► Bronze DLQ Delta + Kafka DLQ
+                                      ├─ validate / dedup / watermark
+                                      │       └─ bad/late rows ──► Silver quarantine Delta + Kafka DLQ
+                                      ├─ Silver Delta (typed, partitioned by dt, one row per event_id)
                                       └─ Gold Delta (1-min live metrics)
 Airflow ──► PySpark batch ──► Gold rebuilds from Bronze/Silver (retention, revenue, reconciliation)
 Gold ──► Postgres serving store ──► Grafana (planned)
@@ -472,25 +475,31 @@ Gold ──► Postgres serving store ──► Grafana (planned)
   partition layout simple.
 - **Bronze is raw and append-only.** Preserve Kafka metadata (`topic`,
   `partition`, `offset`, Kafka timestamp), the Kafka key, the raw JSON value
-  and processing metadata. Extract envelope columns (`event_id`, `event_type`,
-  `event_time`, `ingest_time`, `schema_version`, `producer_id`) best-effort for
-  partitioning/lineage, but do not drop records that fail parsing. Malformed
-  JSON stays in Bronze with null parsed fields so it is auditable and can be
-  replayed after a parser fix.
-- **Silver is canonical and typed.** Parse the envelope and payload with
-  explicit per-topic schemas, require the expected `schema_version` and known
-  `event_type`, cast timestamps to proper timestamp types, and route
-  malformed/schema-changed/invariant-invalid rows to the DLQ and quarantine
-  table. Deduplicate by `event_id` (at-least-once delivery may repeat the same
-  record). Keep one canonical row per `event_id`.
+  and processing metadata. Records that pass strict Pydantic parsing are
+  appended to the topic's Bronze table; malformed, schema-changed and otherwise
+  parser-invalid records are appended to the per-topic Bronze DLQ table
+  (`s3a://bronze/_dlq/<topic>`) and published to Kafka `dlq` with the original
+  bytes and headers. Bronze never modifies wire values and preserves generator
+  duplicates at distinct Kafka offsets.
+- **Silver is canonical and typed.** Read only the topic's Bronze table, parse
+  and validate the flattened envelope and payload fields into typed columns
+  (including `dt`, the UTC `event_time` date), and route parse failures,
+  Silver validation failures (`ingest_time < event_time` and server-metrics
+  occupancy/capacity invariants), and late records to the per-topic quarantine
+  table (`s3a://silver/_dlq/<topic>`) plus Kafka `dlq`. Silver validation uses
+  the shared contracts plus additional invariants. Deduplicate by `event_id`
+  deterministically within a micro-batch and with a Delta `MERGE` that ignores
+  existing identifiers; keep one canonical row per accepted `event_id`.
 - **Watermark on `event_time`, deduplicate on `event_id`.** Late flushes can
   arrive up to the configured maximum late delay (the demo allows up to 1 hour,
-  plus skew); choose a watermark longer than the configured maximum lateness
-  for that environment (or shorten late flush for a live demo). In streaming,
-  use watermark-aware dedup (e.g. `dropDuplicatesWithinWatermark` or
-  `foreachBatch` + Delta `MERGE` on `event_id`); for deterministic batch
-  rebuilds, `MERGE` on `event_id`. Records later than the watermark should be
-  routed to quarantine rather than silently dropped.
+  plus skew). Silver's persisted high watermark is the maximum accepted
+  `event_time` already in the topic's Silver table; the default allowance is
+  `2 hours` (`--watermark-delay`, for example `30 minutes`). New identifiers
+  older than `high_watermark - delay` are routed to quarantine with
+  `failed_stage=late` rather than silently dropped. Existing accepted IDs are
+  ignored before late classification, so redeliveries never become quarantine
+  rows. Initial load with an empty Silver table accepts all valid unique
+  candidates. Delta `MERGE` on `event_id` makes following batches idempotent.
 - **Event-time vs ingest-time.** All windows and partitions use `event_time`;
   `ingest_time` (also Kafka timestamp) is retained for latency, lag and
   arrival-order analysis. Do not order stateful processing solely by Kafka
@@ -500,7 +509,9 @@ Gold ──► Postgres serving store ──► Grafana (planned)
   a migration is deployed. Bronze retains the original bytes.
 - **Checkpoints live in `s3a://checkpoints/...`**, separate from table data;
   Delta tables live at `s3a://bronze/<table>`, `s3a://silver/<table>` and
-  `s3a://gold/<table>`.
+  `s3a://gold/<table>`. Bronze and Silver checkpoints are layered
+  (`s3a://checkpoints/bronze/<topic>`, `s3a://checkpoints/silver/<topic>`);
+  invalid-record tables live under each layer's `_dlq/<topic>` prefix.
 
 ### 5.2 Table mapping
 
@@ -512,7 +523,7 @@ Gold ──► Postgres serving store ──► Grafana (planned)
 | `snapshot` | `server_metrics` | `bronze.server_metrics` | `silver.server_metrics` | `gold.server_health_1m` (ping p95, tick rate, packet loss, CPU, occupancy, degraded); `gold.server_incident_daily` |
 | `purchase`, `refund` | `purchases` | `bronze.purchases` | `silver.purchases` | `gold.monetization_daily` (revenue, net revenue after refunds, ARPDAU/ARPPU, conversion, SKU/region mix) |
 | `player_report` | `reports` | `bronze.reports` | `silver.reports` | `gold.anti_cheat_flags` (report-rate/corroboration signal); `gold.moderation_reports_daily` |
-| Invalid / malformed / schema-changed records | DLQ topic (planned) | retained in source Bronze table | — | `silver.dead_letter_events` (raw value, source topic/partition/offset/key, error, attempted schema version, processing time) |
+| Invalid / malformed / schema-changed records | `dlq` | per-topic Bronze DLQ `s3a://bronze/_dlq/<topic>` | per-topic quarantine `s3a://silver/_dlq/<topic>` for parse, Silver validation, or late failures | Kafka `dlq` retains original bytes plus source/failure headers; a logical shared dead-letter dataset can be materialized over `s3a://silver/_dlq/*` |
 | Dimensions (`players`, `devices`, `servers`, `modes`) | Postgres + Debezium CDC (planned) | planned dimension Bronze tables (`bronze.dim_*`) | typed dimension views/tables | `gold.player_profile_scd2`; dimension joins for gold metrics; hidden `PlayerTruth` kept out of production |
 
 Because Gold is derived, the event families map to specific metric tables:
@@ -552,7 +563,9 @@ Because Gold is derived, the event families map to specific metric tables:
 - **Late and out-of-order data**: event-time watermarks and a quarantine path
   make lateness visible; batch reconciliation quantifies streaming drift.
 - **Poison records**: malformed and schema-changed rows never fail the stream;
-  they are preserved in Bronze and quarantined in `silver.dead_letter_events`.
+  they are preserved in the per-topic Bronze DLQ and Kafka `dlq`, while
+  Silver validation and late failures are preserved in the per-topic Silver
+  quarantine tables and Kafka `dlq`.
 - **Capacity and incident analysis**: server metrics and match events reconcile
   against each other (occupancy from match lifecycle, degraded incidents from
   snapshots), and gameplay metrics respond to server latency/loss.

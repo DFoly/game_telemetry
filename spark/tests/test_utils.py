@@ -23,10 +23,19 @@ def test_transaction_identity_varies_by_role_lineage_and_subject() -> None:
 def test_table_spec_defaults_to_append_only_but_can_opt_out() -> None:
     schema = StructType([StructField("id", StringType())])
 
-    assert DeltaTableSpec("path", "`id` STRING", schema).append_only
+    spec = DeltaTableSpec("path", "`id` STRING", schema)
+    assert spec.append_only
+    assert spec.partition_columns == ()
     assert not DeltaTableSpec(
         "path", "`id` STRING", schema, append_only=False
     ).append_only
+    assert DeltaTableSpec(
+        "path",
+        "`id` STRING, `dt` DATE",
+        schema,
+        append_only=False,
+        partition_columns=("dt",),
+    ).partition_columns == ("dt",)
 
 
 def test_default_session_configuration_enables_delta_in_utc() -> None:

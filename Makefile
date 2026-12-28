@@ -6,7 +6,7 @@ COMPOSE_ALL  = docker compose --env-file .env -f compose/core.yml -f compose/air
 
 .PHONY: up-core up-airflow up-all down nuke ps logs topics \
         smoke-kafka smoke-minio smoke-postgres smoke-spark smoke-airflow smoke-all \
-        stream-bronze verify-bronze
+        stream-bronze verify-bronze stream-silver verify-silver
 
 up-core:
 	$(COMPOSE_CORE) up -d --build
@@ -56,3 +56,13 @@ stream-bronze:
 
 verify-bronze:
 	uv run python scripts/verify_bronze_recovery.py $(if $(CONFIG),--config "$(CONFIG)",)
+
+stream-silver:
+	TOPIC="$(TOPIC)" ONCE="$(ONCE)" \
+	WATERMARK_DELAY="$(WATERMARK_DELAY)" \
+	TRIGGER_INTERVAL="$(TRIGGER_INTERVAL)" \
+	STARTING_VERSION="$(STARTING_VERSION)" \
+	bash scripts/stream_silver.sh
+
+verify-silver:
+	uv run python scripts/verify_silver.py $(if $(CONFIG),--config "$(CONFIG)",)

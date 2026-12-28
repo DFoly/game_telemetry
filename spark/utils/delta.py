@@ -16,6 +16,7 @@ class DeltaTableSpec:
     ddl: str
     schema: StructType
     append_only: bool = True
+    partition_columns: tuple[str, ...] = ()
 
 
 def transaction_app_id(role: str, stream_id: str, subject: str) -> str:
@@ -31,9 +32,22 @@ def _delta_identifier(path: str) -> str:
 def ensure_delta_table(spark: SparkSession, table: DeltaTableSpec) -> None:
     """Create the table if needed, enforce its properties, and check its schema."""
 
+    schema_names = {field.name for field in table.schema.fields}
+    unknown_partitions = set(table.partition_columns) - schema_names
+    if unknown_partitions:
+        raise ValueError(
+            "partition columns are not in the table schema: "
+            f"{sorted(unknown_partitions)}"
+        )
+
     identifier = _delta_identifier(table.path)
+    partition_clause = ""
+    if table.partition_columns:
+        names = ", ".join(f"`{name}`" for name in table.partition_columns)
+        partition_clause = f" PARTITIONED BY ({names})"
     spark.sql(
-        f"CREATE TABLE IF NOT EXISTS {identifier} ({table.ddl}) USING DELTA"
+        f"CREATE TABLE IF NOT EXISTS {identifier} ({table.ddl}) "
+        f"USING DELTA{partition_clause}"
     )
     if table.append_only:
         spark.sql(
