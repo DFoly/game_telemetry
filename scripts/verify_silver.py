@@ -179,6 +179,24 @@ def _require_topic_contract(bootstrap: str) -> None:
         )
 
 
+def _validate_scenario(config: ScenarioConfig) -> None:
+    required = (
+        "duplicate_probability",
+        "late_flush_probability",
+        "malformed_probability",
+        "schema_change_probability",
+    )
+    missing = [
+        name
+        for name in required
+        if getattr(config.delivery, name) <= 0
+    ]
+    if missing:
+        raise VerificationError(
+            "Step 5 fixture must enable " + ", ".join(missing)
+        )
+
+
 def crafted_records(config: ScenarioConfig) -> tuple[CraftedRecord, ...]:
     """Build the two deterministic Silver-only failure fixtures."""
 
@@ -604,18 +622,7 @@ def run(args: argparse.Namespace) -> None:
     _log(f"  fresh state confirmed; work directory: {work_dir}")
 
     config = load_config(scenario)
-    if config.delivery.duplicate_probability <= 0:
-        raise VerificationError(
-            "Step 5 fixture must enable duplicate_probability"
-        )
-    if config.delivery.malformed_probability <= 0:
-        raise VerificationError(
-            "Step 5 fixture must enable malformed_probability"
-        )
-    if config.delivery.schema_change_probability <= 0:
-        raise VerificationError(
-            "Step 5 fixture must enable schema_change_probability"
-        )
+    _validate_scenario(config)
 
     _log("Step 5: generating and validating the deterministic noisy dump")
     simulate_env = os.environ.copy()

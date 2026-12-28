@@ -63,10 +63,30 @@ def test_silver_image_check_fails_when_job_is_missing(monkeypatch) -> None:
 def test_step5_scenario_enables_all_noise_classes() -> None:
     config = load_config("generators/scenarios/verify_step5.yaml")
 
+    verify._validate_scenario(config)
     assert config.delivery.duplicate_probability > 0
     assert config.delivery.late_flush_probability > 0
     assert config.delivery.malformed_probability > 0
     assert config.delivery.schema_change_probability > 0
+
+
+def test_verify_rejects_scenario_without_all_noise_classes() -> None:
+    config = load_config("generators/scenarios/verify_step5.yaml")
+    disabled = config.model_copy(
+        update={
+            "delivery": config.delivery.model_copy(
+                update={"late_flush_probability": 0.0}
+            )
+        }
+    )
+
+    try:
+        verify._validate_scenario(disabled)
+    except verify.VerificationError as exc:
+        assert "late_flush_probability" in str(exc)
+        assert "duplicate_probability" not in str(exc)
+    else:
+        raise AssertionError("verification must reject missing late flush")
 
 
 def test_crafted_records_are_valid_contracts_with_expected_failures() -> None:
