@@ -23,7 +23,7 @@ flowchart LR
     end
 
     subgraph DIMS["Reference data"]
-        PG["Postgres<br/>players · devices · servers"]
+        PG["Postgres<br/>players · devices · modes · servers"]
     end
 
     subgraph BUS["Kafka (KRaft)"]
@@ -71,8 +71,10 @@ Notes:
   events and a dead-letter topic for malformed rows.
 - **Batch path:** Airflow triggers PySpark batch jobs that rebuild hourly/daily
   Gold tables from Bronze/Silver and reconcile them against streaming estimates.
-- **Dimensions:** Postgres holds players/devices/servers; Debezium CDC streams
-  changes into Kafka (planned).
+- **Dimensions:** Postgres `game.dims` holds players, devices, game modes and
+  servers; Step 6 snapshots them into `s3a://bronze/dim_*` and
+  `s3a://silver/dim_*` over JDBC. Debezium CDC streaming into Kafka is planned
+  for a later step.
 - **Serving:** Gold tables sync to Postgres, which backs Grafana.
 - **Observability:** Prometheus feeds Grafana with Kafka lag, Spark batch time
   and Airflow SLA metrics.
@@ -85,9 +87,9 @@ Notes:
 | Kafka (KRaft) | Event bus, one broker for now | Built |
 | MinIO + Delta Lake | Lakehouse storage, checkpoint location | Built (smoke test) |
 | Spark (streaming) | Kafka → Bronze raw Delta + DLQ; Bronze → typed deduplicated Silver Delta + watermark quarantine | Implemented (Steps 3–5) |
-| Spark (batch) | Batch smoke job triggered by Airflow | Built (smoke test) |
+| Spark (batch) | Dimension snapshot sync plus Airflow batch smoke job | Dimension sync implemented (Step 6) |
 | Airflow | Orchestration, smoke DAG | Scaffolded |
-| Postgres | Dimensions today; serving store | Running |
+| Postgres | Dimensions source (`game.dims`) today; serving store | Running; deterministic loader implemented (Step 6) |
 | Grafana | Live ops dashboard | Planned |
 | Prometheus | Kafka lag, Spark, Airflow metrics | Planned |
 | Debezium CDC | Postgres dimensions → Kafka | Planned |

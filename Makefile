@@ -6,7 +6,8 @@ COMPOSE_ALL  = docker compose --env-file .env -f compose/core.yml -f compose/air
 
 .PHONY: up-core up-airflow up-all down nuke ps logs topics \
         smoke-kafka smoke-minio smoke-postgres smoke-spark smoke-airflow smoke-all \
-        stream-bronze verify-bronze stream-silver verify-silver
+        stream-bronze verify-bronze stream-silver verify-silver \
+        load-dims sync-dims verify-dims
 
 up-core:
 	$(COMPOSE_CORE) up -d --build
@@ -66,3 +67,12 @@ stream-silver:
 
 verify-silver:
 	uv run python scripts/verify_silver.py $(if $(CONFIG),--config "$(CONFIG)",)
+
+load-dims:
+	uv run python scripts/load_dims_postgres.py $(if $(CONFIG),--config "$(CONFIG)",)
+
+sync-dims:
+	bash scripts/sync_dims.sh
+
+verify-dims:
+	uv run python scripts/verify_dims.py $(if $(CONFIG),--config "$(CONFIG)",)

@@ -67,6 +67,16 @@ quarantine/DLQ reconciliation. See [silver-ingestion.md](silver-ingestion.md).
 2. Join silver to the dimensions, for example for region and plan enrichment.
 3. Defer Debezium CDC until this works, because a static load comes first.
 
+Status: done (2026-12-28). Postgres `game.dims` contains `players`, `devices`,
+`game_modes` (composite key `game_id, mode`) and `servers`, created by
+`scripts/postgres_dims_schema.sql` and populated by the deterministic
+`scripts/load_dims_postgres.py` loader (hidden `PlayerTruth` excluded).
+`scripts/sync_dims.sh` / `spark/batch/sync_dims.py` snapshot the tables over
+JDBC into append-only `s3a://bronze/dim_*` snapshots and current-state
+`s3a://silver/dim_*` tables. Enrichment joins are verified by
+`make verify-dims`; raw Bronze dimensions remain available for the later
+Debezium CDC migration. See [dimensions.md](dimensions.md).
+
 ## Step 7: Gold streaming metrics
 
 1. One-minute windows for concurrent users, queue-time p95, server health and active matches.

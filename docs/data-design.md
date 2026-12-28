@@ -186,10 +186,11 @@ topics:
   (`casual`/`regular`/`core`/`whale`), `lifetime_days`, `cheater_type`
   (`none`/`aim`/`info`), `cheat_intensity`.
 
-These map to the planned Postgres dimension tables (players, devices, servers,
-modes), with Debezium CDC into Kafka later. Hidden truth stays out of the
-production pipeline; it can be landed separately in a controlled evaluation
-table to score anti-cheat rules offline.
+These map to the Postgres `game.dims` tables (`players`, `devices`,
+`game_modes`, `servers`), snapshotted into Delta `bronze.dim_*` / `silver.dim_*`
+by the Step 6 JDBC job, with Debezium CDC into Kafka later. Hidden truth stays
+out of the production pipeline; it can be landed separately in a controlled
+evaluation table to score anti-cheat rules offline.
 
 ---
 
@@ -524,7 +525,7 @@ Gold ──► Postgres serving store ──► Grafana (planned)
 | `purchase`, `refund` | `purchases` | `bronze.purchases` | `silver.purchases` | `gold.monetization_daily` (revenue, net revenue after refunds, ARPDAU/ARPPU, conversion, SKU/region mix) |
 | `player_report` | `reports` | `bronze.reports` | `silver.reports` | `gold.anti_cheat_flags` (report-rate/corroboration signal); `gold.moderation_reports_daily` |
 | Invalid / malformed / schema-changed records | `dlq` | per-topic Bronze DLQ `s3a://bronze/_dlq/<topic>` | per-topic quarantine `s3a://silver/_dlq/<topic>` for parse, Silver validation, or late failures | Kafka `dlq` retains original bytes plus source/failure headers; a logical shared dead-letter dataset can be materialized over `s3a://silver/_dlq/*` |
-| Dimensions (`players`, `devices`, `servers`, `modes`) | Postgres + Debezium CDC (planned) | planned dimension Bronze tables (`bronze.dim_*`) | typed dimension views/tables | `gold.player_profile_scd2`; dimension joins for gold metrics; hidden `PlayerTruth` kept out of production |
+| Dimensions (`players`, `devices`, `servers`, `modes`) | Postgres `game.dims` (static Step 6; Debezium CDC planned) | `s3a://bronze/dim_*` append-only JDBC snapshots | typed current-state `s3a://silver/dim_*` tables | `gold.player_profile_scd2`; dimension joins for gold metrics; hidden `PlayerTruth` kept out of production |
 
 Because Gold is derived, the event families map to specific metric tables:
 

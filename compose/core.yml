@@ -61,7 +61,8 @@ services:
     command: ["postgres", "-c", "wal_level=logical"]
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ../scripts/init_postgres.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ../scripts/init_postgres.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ../scripts/postgres_dims_schema.sql:/docker-entrypoint-initdb.d/02-dims-schema.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 5s
