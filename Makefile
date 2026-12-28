@@ -4,7 +4,7 @@ export
 COMPOSE_CORE = docker compose --env-file .env -f compose/core.yml
 COMPOSE_ALL  = docker compose --env-file .env -f compose/core.yml -f compose/airflow.yml
 
-.PHONY: up-core up-airflow up-all down nuke ps logs \
+.PHONY: up-core up-airflow up-all down nuke ps logs topics \
         smoke-kafka smoke-minio smoke-postgres smoke-spark smoke-airflow smoke-all \
         stream-bronze verify-bronze
 
@@ -27,6 +27,9 @@ ps:
 
 logs:
 	$(COMPOSE_ALL) logs -f --tail=100
+
+topics:
+	uv run python scripts/manage_topics.py $(if $(CHECK),--check,)
 
 smoke-kafka:
 	bash scripts/smoke_kafka.sh

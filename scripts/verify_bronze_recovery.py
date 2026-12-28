@@ -38,14 +38,6 @@ if str(ROOT) not in sys.path:
 
 from botocore.exceptions import ClientError  # noqa: E402
 from confluent_kafka import Consumer, TopicPartition  # noqa: E402
-from confluent_kafka.admin import (  # noqa: E402
-    AdminClient,
-    AlterConfigOpType,
-    ConfigEntry,
-    ConfigResource,
-    NewTopic,
-    ResourceType,
-)
 
 from generators.backfill import (  # noqa: E402
     backfill_summary,
@@ -53,6 +45,10 @@ from generators.backfill import (  # noqa: E402
     validate_backfill_dump,
 )
 from generators.config import load_config  # noqa: E402
+from scripts.manage_topics import (  # noqa: E402
+    DLQ_TOPIC,
+    check_topic_contract,
+)
 from spark.reconciliation import (  # noqa: E402
     EXPECTED_TOPICS,
     ExpectedTopic,
@@ -65,7 +61,6 @@ from spark.reconciliation import (  # noqa: E402
 
 DEFAULT_SCENARIO = ROOT / "generators" / "scenarios" / "verify_step4.yaml"
 DEFAULT_WORK_DIR = ROOT / "data" / "verify" / "step4"
-DLQ_TOPIC = "dlq"
 STREAM_APP_NAME = "bronze-ingestion-all"
 SPARK_PACKAGES = (
     "org.apache.spark:spark-sql-kafka-0-10_2.13:4.1.4,"
@@ -235,63 +230,24 @@ def _state_issues(s3, bootstrap: str) -> list[str]:
     return issues
 
 
-def _configure_source_topics(bootstrap: str) -> None:
-    """Keep replayed historical timestamps from expiring in Kafka.
+def _topic_contract_issues(bootstrap: str) -> list[str]:
+    """Validate the declared Kafka topics without creating or mutating them."""
 
-    Replay preserves each event's original ``ingest_time`` as the Kafka record
-    timestamp (ADR 0002). The verification fixture is a historical dump, so the
-    broker's default seven-day retention would otherwise delete the replayed
-    records before Bronze can read them. Configure unlimited retention on the
-    six freshly checked (empty) source topics before replaying.
-    """
+    from confluent_kafka.admin import AdminClient
 
-    ranges = _topic_ranges(bootstrap, EXPECTED_TOPICS)
-    existing = [topic for topic in EXPECTED_TOPICS if ranges.get(topic)]
-    missing = [topic for topic in EXPECTED_TOPICS if not ranges.get(topic)]
-    config = {"retention.ms": "-1", "retention.bytes": "-1"}
     admin = AdminClient({"bootstrap.servers": bootstrap})
-    pending: dict[str, Any] = {}
-    if missing:
-        created = admin.create_topics(
-            [
-                NewTopic(
-                    topic,
-                    num_partitions=1,
-                    replication_factor=1,
-                    config=config,
-                )
-                for topic in missing
-            ]
+    return check_topic_contract(admin)
+
+
+def _require_topic_contract(bootstrap: str) -> None:
+    issues = _topic_contract_issues(bootstrap)
+    if issues:
+        details = "\n".join(f"  - {issue}" for issue in issues)
+        raise VerificationError(
+            "Kafka topics do not satisfy the declared contract:\n"
+            f"{details}\n"
+            "Run `make topics` to create or repair the topics, then retry."
         )
-        pending.update(created)
-    if existing:
-        altered = admin.incremental_alter_configs(
-            [
-                ConfigResource(
-                    ResourceType.TOPIC,
-                    topic,
-                    incremental_configs=[
-                        ConfigEntry(
-                            name,
-                            value,
-                            incremental_operation=AlterConfigOpType.SET,
-                        )
-                        for name, value in config.items()
-                    ],
-                )
-                for topic in existing
-            ]
-        )
-        for resource, future in altered.items():
-            name = getattr(resource, "name", str(resource))
-            pending[name] = future
-    for topic, future in pending.items():
-        try:
-            future.result(timeout=30)
-        except Exception as exc:
-            raise VerificationError(
-                f"could not configure source topic {topic}: {exc}"
-            ) from exc
 
 
 def _ensure_buckets(s3) -> None:
@@ -737,6 +693,7 @@ def run(args: argparse.Namespace) -> None:
 
     _log("Step 4: checking local stack and fresh verification state")
     _require_services()
+    _require_topic_contract(bootstrap)
     s3 = _s3_client()
     issues = _state_issues(s3, bootstrap)
     if issues:
@@ -744,7 +701,8 @@ def run(args: argparse.Namespace) -> None:
         raise VerificationError(
             "verification requires empty Bronze/checkpoints and source topics:\n"
             f"{details}\n"
-            "Reset the local stack with `make nuke && make up-core`."
+            "Reset the local stack with `make nuke && make up-core`, then run "
+            "`make topics`."
         )
     _ensure_buckets(s3)
     _log(f"  fresh state confirmed; work directory: {work_dir}")
@@ -842,7 +800,6 @@ def run(args: argparse.Namespace) -> None:
     )
 
     _log("Step 4: replaying the dump into Kafka")
-    _configure_source_topics(bootstrap)
     replay = _run(
         [
             sys.executable,

@@ -7,11 +7,15 @@ stream kill does not lose or duplicate Bronze rows.
 # One-time/fresh stack. This removes local Kafka, MinIO and Postgres volumes.
 make nuke
 make up-core
+make topics
 make verify-bronze
 ```
 
-The verification script deliberately refuses to run unless the six source
-topics, `s3a://bronze`, and `s3a://checkpoints/bronze` are empty. It never
+The verification script deliberately refuses to run unless the Kafka topic
+contract is satisfied, the six source topics and `dlq` are empty, and
+`s3a://bronze` and `s3a://checkpoints/bronze` are empty. It validates the topics
+with the shared `scripts/manage_topics.py` contract and never creates or
+reconfigures them; if they are missing or wrong, run `make topics`. It never
 deletes data on its own. Generated artifacts and Spark logs are kept under
 `data/verify/step4/`.
 
@@ -23,11 +27,14 @@ deletes data on its own. Generated artifacts and Spark logs are kept under
    and clock skew, but disables malformed JSON and schema changes so every dump
    line is replayable. It contains more than the partial batch cap for every
    topic.
-3. Before replaying, the six empty source topics are created or reconfigured
-   with unlimited retention. Replay intentionally preserves each record's
-   historical `ingest_time` as the Kafka record timestamp (ADR 0002); the
-   fixture is dated in the past, so the broker's default seven-day retention
-   would otherwise expire the replayed records before Bronze reads them.
+3. The verifier validates the declared Kafka topic contract: all six source
+   topics and `dlq` must exist with the declared partition counts, replication
+   factor and unlimited retention (`retention.ms=-1`, `retention.bytes=-1`).
+   Unlimited retention is required because replay intentionally preserves each
+   record's historical `ingest_time` as the Kafka record timestamp (ADR 0002);
+   with the fixture dated in the past, finite broker retention would expire the
+   replayed records before Bronze reads them. The verifier then confirms every
+   topic is empty.
 4. `replay-dump` publishes every record to Kafka with its original bytes, key
    and ingest timestamp. The script confirms Kafka end offsets match the dump.
 5. Bronze ingestion starts in live mode with `MAX_OFFSETS_PER_TRIGGER=10` and a
@@ -68,6 +75,8 @@ The run passes only if all of the following hold:
 
 - `scripts/verify_bronze_recovery.py`: fresh-state check, orchestration, kill,
   restart, reconciliation and report.
+- `scripts/manage_topics.py`: declared Kafka topic contract, `make topics`, and
+  the check used by the verifier before replay.
 - `spark/reconciliation.py`: canonical fingerprint and comparison logic shared
   by host verification and Spark.
 - `spark/verification/reconcile_tables.py`: Spark batch table reader.
@@ -79,11 +88,14 @@ module (`make up-core` or the compose build command).
 
 ## Observed verification
 
-A run on 2026-12-27 using `make nuke && make up-core && make verify-bronze`
-produced a six-file, 4,656-record dump with 229 source duplicates and no
-unreplayable lines. Before the hard kill, Bronze had committed 10 rows for each
-topic. After restarting with `ONCE=1`, the restarted stream drained the backlog
-and retained those partial rows.
+A run on 2026-12-28 using
+`make nuke && make up-core && make topics && make verify-bronze` created the
+seven declared topics (3 partitions per source topic, 1 for `dlq`) and produced
+a six-file, 4,656-record dump with 229 source duplicates and no unreplayable
+lines. Before the hard kill, Bronze had committed a partial micro-batch for
+every topic (8 to 10 rows, including 10 for `server_metrics`). After restarting
+with `ONCE=1`, the restarted stream drained the backlog and retained those
+partial rows.
 
 | Topic | Rows | Source duplicates | SHA-256 multiset checksum |
 | --- | ---: | ---: | --- |

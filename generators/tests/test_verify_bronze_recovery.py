@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from scripts import verify_bronze_recovery as verify
 
 
@@ -45,9 +47,9 @@ class _FakeS3:
 
 def _fresh_ranges():
     return {
-        topic: {0: (0, 0)}
-        for topic in (*verify.EXPECTED_TOPICS, verify.DLQ_TOPIC)
-    }
+        topic: {partition: (0, 0) for partition in range(3)}
+        for topic in verify.EXPECTED_TOPICS
+    } | {verify.DLQ_TOPIC: {0: (0, 0)}}
 
 
 def test_fresh_state_accepts_empty_buckets_and_topics(monkeypatch) -> None:
@@ -150,47 +152,26 @@ def test_stream_env_clears_unused_tuning(monkeypatch) -> None:
     assert "TRIGGER_INTERVAL" not in env
 
 
-def test_source_topics_are_created_and_existing_topics_get_retention(
-    monkeypatch,
-) -> None:
-    created: list[object] = []
-    altered: list[object] = []
+def test_require_topic_contract_accepts_compliant_topics(monkeypatch) -> None:
+    monkeypatch.setattr(verify, "_topic_contract_issues", lambda bootstrap: [])
 
-    class _Future:
-        def result(self, timeout=None):
-            return None
+    verify._require_topic_contract("localhost:9094")
 
-    class _Admin:
-        def __init__(self, _config):
-            pass
 
-        def create_topics(self, specs):
-            created.extend(specs)
-            return {spec.topic: _Future() for spec in specs}
-
-        def incremental_alter_configs(self, resources):
-            altered.extend(resources)
-            return {resource: _Future() for resource in resources}
-
-    monkeypatch.setattr(verify, "AdminClient", _Admin)
+def test_require_topic_contract_explains_make_topics(monkeypatch) -> None:
     monkeypatch.setattr(
         verify,
-        "_topic_ranges",
-        lambda bootstrap, topics: {
-            topic: ({0: (0, 0)} if topic == "purchases" else {})
-            for topic in topics
-        },
+        "_topic_contract_issues",
+        lambda bootstrap: [
+            "purchases: missing; expected 3 partitions",
+            "dlq: retention.ms is '604800000', expected '-1'",
+        ],
     )
 
-    verify._configure_source_topics("localhost:9094")
+    with pytest.raises(verify.VerificationError) as excinfo:
+        verify._require_topic_contract("localhost:9094")
 
-    assert len(created) == len(verify.EXPECTED_TOPICS) - 1
-    assert {spec.topic for spec in created} == set(verify.EXPECTED_TOPICS) - {
-        "purchases"
-    }
-    assert all(spec.config["retention.ms"] == "-1" for spec in created)
-    assert len(altered) == 1
-    assert altered[0].name == "purchases"
-    assert {
-        entry.name: entry.value for entry in altered[0].incremental_configs
-    } == {"retention.ms": "-1", "retention.bytes": "-1"}
+    message = str(excinfo.value)
+    assert "purchases: missing" in message
+    assert "dlq: retention.ms" in message
+    assert "make topics" in message

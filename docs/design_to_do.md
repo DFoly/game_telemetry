@@ -13,6 +13,10 @@ The next step is to commit the generator work. After that, build the ingestion p
 2. Turn off auto-creation on the broker.
 3. Done when the generator publishes to those topics and the counts match.
 
+Status: done. `make topics` (and `make topics CHECK=1`) manages the contract in
+`scripts/manage_topics.py`; `KAFKA_AUTO_CREATE_TOPICS_ENABLE=false` is set in
+`compose/core.yml`.
+
 ## Step 2: Define shared schemas in Spark
 
 1. Create a module in `spark/` with the envelope schema and one payload schema per topic. Mirror the Pydantic models.

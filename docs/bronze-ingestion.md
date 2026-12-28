@@ -4,6 +4,30 @@ Step 3 adds a recoverable Kafka-to-Delta raw ingestion layer. One topic-paramete
 job family handles all six event topics. Parsing decides which table owns a record;
 Bronze itself keeps only the original bytes and Kafka metadata.
 
+## Kafka topics
+
+The local broker has topic auto-creation disabled. Create (or reconcile) the six
+source topics and the `dlq` topic before producing to Kafka or starting a stream:
+
+```bash
+make topics
+```
+
+The command is idempotent. It creates missing topics, reconciles mutable topic
+configuration, and fails on immutable mismatches such as a wrong partition count
+or replication factor. Validate the contract without changing anything with:
+
+```bash
+make topics CHECK=1
+# or: uv run python scripts/manage_topics.py --check
+```
+
+Declared contract: each source topic has 3 partitions, replication factor 1,
+`retention.ms=-1`, `retention.bytes=-1`, and `cleanup.policy=delete`; `dlq` has
+1 partition with the same settings. Unlimited local retention is intentional
+because replay preserves historical `ingest_time` timestamps as Kafka record
+timestamps (ADR 0002).
+
 ## Run it
 
 Rebuild the Spark image first; it now includes Python 3.12 with Pydantic and the
@@ -11,6 +35,7 @@ installed `spark` and `generators.contracts` packages.
 
 ```bash
 make up-core
+make topics
 make stream-bronze                             # all six topics, live
 make stream-bronze TOPIC=session_events        # one topic, live
 make stream-bronze TOPIC=session_events ONCE=1 # catch up, then exit

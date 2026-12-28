@@ -63,6 +63,18 @@ only.
 
 ## Run
 
+Kafka topic auto-creation is disabled on the local broker. Create or reconcile
+the six event topics and `dlq` before producing to Kafka:
+
+```bash
+make topics          # create/reconcile the six topics and dlq
+make topics CHECK=1  # validate only
+```
+
+`smoke-kafka` creates and deletes its own temporary topics, so it does not
+require `make topics`. `simulate --sink kafka` and `replay-dump` target the six
+declared topics and do require it.
+
 ```bash
 # Unit and scenario checks
 uv run pytest
