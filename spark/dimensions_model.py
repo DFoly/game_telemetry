@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Iterable
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -11,10 +10,12 @@ from pyspark.sql.types import (
     BooleanType,
     IntegerType,
     StringType,
-    StructField,
     StructType,
     TimestampType,
 )
+
+from spark.utils.checksums import sorted_line_checksum
+from spark.utils.schema import column_names, field, schema_ddl
 
 DEFAULT_BRONZE_ROOT = "s3a://bronze"
 DEFAULT_SILVER_ROOT = "s3a://silver"
@@ -32,42 +33,34 @@ SOURCE_TABLES = MappingProxyType(
 )
 
 
-def _field(name: str, data_type: object, *, nullable: bool = False) -> StructField:
-    return StructField(name, data_type, nullable)
-
-
-def _row(fields: list[StructField]) -> tuple[tuple[str, object], ...]:
-    return tuple((field.name, field.dataType) for field in fields)
-
-
 _TYPED_FIELDS = {
     "players": [
-        _field("player_id", StringType()),
-        _field("region", StringType()),
-        _field("country", StringType()),
-        _field("platform", StringType()),
-        _field("account_created_at", TimestampType()),
-        _field("birth_year_bucket", StringType()),
-        _field("email_hash", StringType()),
-        _field("plan", StringType()),
+        field("player_id", StringType()),
+        field("region", StringType()),
+        field("country", StringType()),
+        field("platform", StringType()),
+        field("account_created_at", TimestampType()),
+        field("birth_year_bucket", StringType()),
+        field("email_hash", StringType()),
+        field("plan", StringType()),
     ],
     "devices": [
-        _field("device_id", StringType()),
-        _field("player_id", StringType()),
-        _field("platform", StringType()),
-        _field("operating_system", StringType()),
-        _field("client_version", StringType()),
+        field("device_id", StringType()),
+        field("player_id", StringType()),
+        field("platform", StringType()),
+        field("operating_system", StringType()),
+        field("client_version", StringType()),
     ],
     "game_modes": [
-        _field("game_id", StringType()),
-        _field("mode", StringType()),
-        _field("max_team_size", IntegerType()),
-        _field("ranked", BooleanType()),
+        field("game_id", StringType()),
+        field("mode", StringType()),
+        field("max_team_size", IntegerType()),
+        field("ranked", BooleanType()),
     ],
     "servers": [
-        _field("server_id", StringType()),
-        _field("region", StringType()),
-        _field("capacity", IntegerType()),
+        field("server_id", StringType()),
+        field("region", StringType()),
+        field("capacity", IntegerType()),
     ],
 }
 
@@ -79,15 +72,15 @@ DIMENSION_SCHEMAS = MappingProxyType(
 )
 DIMENSION_COLUMNS = MappingProxyType(
     {
-        table: tuple(field.name for field in schema.fields)
+        table: column_names(schema)
         for table, schema in DIMENSION_SCHEMAS.items()
     }
 )
 
 RAW_LINEAGE_FIELDS = [
-    _field("snapshot_id", StringType()),
-    _field("loaded_at", TimestampType()),
-    _field("source_table", StringType()),
+    field("snapshot_id", StringType()),
+    field("loaded_at", TimestampType()),
+    field("source_table", StringType()),
 ]
 SILVER_LINEAGE_FIELDS = RAW_LINEAGE_FIELDS[:2]
 
@@ -105,42 +98,23 @@ DIMENSION_SILVER_SCHEMAS = MappingProxyType(
 )
 DIMENSION_RAW_COLUMNS = MappingProxyType(
     {
-        table: tuple(field.name for field in schema.fields)
+        table: column_names(schema)
         for table, schema in DIMENSION_RAW_SCHEMAS.items()
     }
 )
 DIMENSION_SILVER_COLUMNS = MappingProxyType(
     {
-        table: tuple(field.name for field in schema.fields)
+        table: column_names(schema)
         for table, schema in DIMENSION_SILVER_SCHEMAS.items()
     }
 )
 
 
-def _sql_type(data_type: object) -> str:
-    if isinstance(data_type, StringType):
-        return "STRING"
-    if isinstance(data_type, TimestampType):
-        return "TIMESTAMP"
-    if isinstance(data_type, IntegerType):
-        return "INT"
-    if isinstance(data_type, BooleanType):
-        return "BOOLEAN"
-    raise TypeError(f"unsupported Spark type for DDL: {data_type!r}")
-
-
-def _ddl(schema: StructType) -> str:
-    return ",\n    ".join(
-        f"`{field.name}` {_sql_type(field.dataType)}"
-        for field in schema.fields
-    )
-
-
 DIMENSION_RAW_DDL = MappingProxyType(
-    {table: _ddl(schema) for table, schema in DIMENSION_RAW_SCHEMAS.items()}
+    {table: schema_ddl(schema) for table, schema in DIMENSION_RAW_SCHEMAS.items()}
 )
 DIMENSION_SILVER_DDL = MappingProxyType(
-    {table: _ddl(schema) for table, schema in DIMENSION_SILVER_SCHEMAS.items()}
+    {table: schema_ddl(schema) for table, schema in DIMENSION_SILVER_SCHEMAS.items()}
 )
 
 
@@ -173,12 +147,7 @@ def dimension_paths(
 def keys_checksum(keys: Iterable[str]) -> str:
     """Stable checksum of a primary-key multiset for reconciliation."""
 
-    ordered = sorted(str(key) for key in keys)
-    digest = hashlib.sha256()
-    for key in ordered:
-        digest.update(key.encode("utf-8"))
-        digest.update(b"\n")
-    return digest.hexdigest()
+    return sorted_line_checksum(keys, trailing_newline=True)
 
 
 def composite_key_checksum(rows: Iterable[tuple[str, ...]]) -> str:

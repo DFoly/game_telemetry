@@ -23,26 +23,27 @@ from generators.contracts import (
     SERVER_METRICS_TOPIC,
     SESSION_TOPIC,
 )
+from spark.utils.schema import field as schema_field
 
 
 def _string(name: str, *, nullable: bool = False) -> StructField:
-    return StructField(name, StringType(), nullable)
+    return schema_field(name, StringType(), nullable=nullable)
 
 
 def _integer(name: str, *, nullable: bool = False) -> StructField:
-    return StructField(name, LongType(), nullable)
+    return schema_field(name, LongType(), nullable=nullable)
 
 
 def _float(name: str, *, nullable: bool = False) -> StructField:
-    return StructField(name, DoubleType(), nullable)
+    return schema_field(name, DoubleType(), nullable=nullable)
 
 
 def _boolean(name: str, *, nullable: bool = False) -> StructField:
-    return StructField(name, BooleanType(), nullable)
+    return schema_field(name, BooleanType(), nullable=nullable)
 
 
 def _timestamp(name: str, *, nullable: bool = False) -> StructField:
-    return StructField(name, TimestampType(), nullable)
+    return schema_field(name, TimestampType(), nullable=nullable)
 
 
 SESSION_PAYLOAD = StructType(

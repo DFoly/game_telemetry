@@ -10,8 +10,6 @@ prove idempotency (raw Bronze may keep one append-only snapshot per run).
 from __future__ import annotations
 
 import argparse
-import json
-import os
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -22,6 +20,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from generators.config import ScenarioConfig, load_config  # noqa: E402
+from scripts.common import load_dotenv  # noqa: E402
 from scripts.load_dims_postgres import (  # noqa: E402
     COLUMNS,
     PRIMARY_KEYS,
@@ -29,12 +28,15 @@ from scripts.load_dims_postgres import (  # noqa: E402
     connection_settings,
     dimension_rows,
 )
-from scripts.verify_bronze_recovery import (  # noqa: E402
-    SPARK_PACKAGES,
+from scripts.verification_common import (  # noqa: E402
     VerificationError,
-    _format_failure,
-    _load_dotenv,
-    _run,
+    collect_marker_json,
+    format_failure,
+    log,
+    parse_marker_json,
+    require_services,
+    run_command,
+    spark_job_command,
 )
 from spark.dimensions_model import (  # noqa: E402
     composite_key_checksum,
@@ -47,9 +49,9 @@ DIM_SYNC_MARKER = "DIM_SYNC_JSON="
 DIM_RECONCILIATION_MARKER = "DIM_RECONCILIATION_JSON="
 TABLE_ORDER = ("players", "devices", "game_modes", "servers")
 
-
-def _log(message: str) -> None:
-    print(message, flush=True)
+_log = log
+_load_dotenv = load_dotenv
+_format_failure = format_failure
 
 
 def _key_checksum_from_rows(
@@ -147,33 +149,19 @@ def _inject_postgres_drift() -> None:
 
 
 def _require_services() -> None:
-    containers = ("kafka", "minio", "postgres", "spark-master", "spark-worker")
-    result = _run(
-        [
-            "docker",
-            "inspect",
-            "-f",
-            "{{.State.Running}}",
-            *containers,
-        ],
-        check=False,
+    require_services(
+        containers=(
+            "kafka",
+            "minio",
+            "postgres",
+            "spark-master",
+            "spark-worker",
+        )
     )
-    if result.returncode != 0:
-        raise VerificationError(
-            "required containers are not available; start them with "
-            f"`make up-core`\n{result.stderr[-2000:]}"
-        )
-    states = result.stdout.splitlines()
-    if len(states) != len(containers) or any(
-        state.strip() != "true" for state in states
-    ):
-        raise VerificationError(
-            ", ".join(containers) + " must all be running"
-        )
 
 
 def _run_loader(scenario: Path, log_path: Path) -> None:
-    result = _run(
+    result = run_command(
         [
             sys.executable,
             str(ROOT / "scripts" / "load_dims_postgres.py"),
@@ -188,92 +176,32 @@ def _run_loader(scenario: Path, log_path: Path) -> None:
 
 
 def _run_sync(log_path: Path) -> dict[str, Any]:
-    result = _run(["bash", "scripts/sync_dims.sh"], timeout=600)
+    result = run_command(["bash", "scripts/sync_dims.sh"], timeout=600)
     output = (result.stdout or "") + (result.stderr or "")
     log_path.write_text(output, encoding="utf-8")
-    payloads = [
-        line.split(DIM_SYNC_MARKER, 1)[1]
-        for line in output.splitlines()
-        if DIM_SYNC_MARKER in line
-    ]
-    if not payloads:
-        raise VerificationError(f"dimension sync produced no summary; see {log_path}")
-    try:
-        return json.loads(payloads[-1])
-    except json.JSONDecodeError as exc:
-        raise VerificationError(f"invalid dimension sync summary: {exc}") from exc
+    return parse_marker_json(
+        output, marker=DIM_SYNC_MARKER, label="dimension sync"
+    )
 
 
 def _spark_reconcile_command(*, snapshot_id: str) -> list[str]:
-    return [
-        "docker",
-        "exec",
-        "spark-master",
-        "/opt/spark/bin/spark-submit",
-        "--master",
-        "spark://spark-master:7077",
-        "--packages",
-        SPARK_PACKAGES,
-        "--conf",
-        "spark.jars.ivy=/ivy",
-        "--conf",
-        "spark.driver.host=spark-master",
-        "--conf",
-        "spark.cores.max=2",
-        "--conf",
-        "spark.executor.cores=1",
-        "--conf",
-        "spark.executor.memory=1g",
-        "--conf",
-        "spark.sql.shuffle.partitions=4",
-        "--conf",
-        "spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension",
-        "--conf",
-        "spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog",
-        "--conf",
-        "spark.hadoop.fs.s3a.endpoint=http://minio:9000",
-        "--conf",
-        f"spark.hadoop.fs.s3a.access.key={os.environ.get('MINIO_ROOT_USER', 'minioadmin')}",
-        "--conf",
-        f"spark.hadoop.fs.s3a.secret.key={os.environ.get('MINIO_ROOT_PASSWORD', 'minioadmin123')}",
-        "--conf",
-        "spark.hadoop.fs.s3a.path.style.access=true",
-        "--conf",
-        "spark.hadoop.fs.s3a.connection.ssl.enabled=false",
-        "--conf",
-        "spark.hadoop.fs.s3a.impl=org.apache.hadoop.fs.s3a.S3AFileSystem",
+    return spark_job_command(
         "/opt/app/spark/verification/run_dimension_reconciliation.py",
         "--snapshot-id",
         snapshot_id,
-    ]
+    )
 
 
 def _reconcile_dimensions(
     snapshot_id: str, *, log_path: Path, timeout: float = 600
 ) -> dict[str, Any]:
-    result = _run(
+    return collect_marker_json(
         _spark_reconcile_command(snapshot_id=snapshot_id),
+        marker=DIM_RECONCILIATION_MARKER,
         timeout=timeout,
-        check=False,
+        label="Spark dimension reconciliation",
+        log_path=log_path,
     )
-    output = (result.stdout or "") + (result.stderr or "")
-    log_path.write_text(output, encoding="utf-8")
-    payloads = [
-        line.split(DIM_RECONCILIATION_MARKER, 1)[1]
-        for line in output.splitlines()
-        if DIM_RECONCILIATION_MARKER in line
-    ]
-    if result.returncode != 0 or not payloads:
-        raise VerificationError(
-            f"Spark dimension reconciliation failed with code "
-            f"{result.returncode}; see {log_path}\n{output[-4000:]}"
-        )
-    try:
-        return json.loads(payloads[-1])
-    except json.JSONDecodeError as exc:
-        raise VerificationError(
-            f"invalid Spark dimension reconciliation output: {exc}"
-        ) from exc
 
 
 def compare_dimension_reconciliation(

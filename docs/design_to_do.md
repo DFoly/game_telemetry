@@ -1,29 +1,51 @@
 # Next Steps: Game Telemetry Platform
 
-The next step is to commit the generator work. After that, build the ingestion path in this order: topics, schemas, bronze, silver, gold, then batch, serving and hardening. Each step lists a done-when check.
+Build the ingestion path in this order: topics, schemas, bronze, silver, gold, then batch, serving and hardening. Each step lists a done-when check. Steps 0–6 are **COMPLETED**; Step 7 is next.
 
-## Step 0: Lock in the generator
+## Step 0: Lock in the generator — COMPLETED
 
 1. Commit the backfill/replay CLI, smoke validation and tests. Tag the commit, for example `generator-v0`.
 2. Write the first ADRs: deterministic `event_id` with at-least-once duplicates, and `ingest_time` as the Kafka record timestamp.
 
-## Step 1: Create the topics explicitly
+Status: COMPLETED (with one outstanding item). The generator, backfill/replay
+CLI, smoke validation and tests are committed, and ADRs 0001 and 0002 are
+accepted. Deviation: no git tag exists yet (`git tag` is empty); create a
+`generator-v0` tag on the generator commit when a release marker is wanted.
+
+## Step 1: Create the topics explicitly — COMPLETED
 
 1. Add a `make topics` script for the six topics (`session_events`, `match_events`, `gameplay_events`, `purchases`, `reports`, `server_metrics`). Set partition counts and retention, plus a `dlq` topic.
 2. Turn off auto-creation on the broker.
 3. Done when the generator publishes to those topics and the counts match.
 
-Status: done. `make topics` (and `make topics CHECK=1`) manages the contract in
-`scripts/manage_topics.py`; `KAFKA_AUTO_CREATE_TOPICS_ENABLE=false` is set in
-`compose/core.yml`.
+Status: COMPLETED. `make topics` (and `make topics CHECK=1`) manages the
+contract in `scripts/manage_topics.py`; `KAFKA_AUTO_CREATE_TOPICS_ENABLE=false`
+is set in `compose/core.yml`. Deviations: the declared contract is 3
+partitions and replication factor 1 for each source topic, 1 partition for
+`dlq`, and unlimited local retention (`retention.ms=-1`,
+`retention.bytes=-1`, `cleanup.policy=delete`) because replay preserves
+historical `ingest_time` timestamps. The command is idempotent, reconciles
+mutable config, and fails on immutable mismatches (partition count or
+replication factor).
 
-## Step 2: Define shared schemas in Spark
+## Step 2: Define shared schemas in Spark — COMPLETED
 
 1. Create a module in `spark/` with the envelope schema and one payload schema per topic. Mirror the Pydantic models.
 2. Add a small parser that returns a parsed row, or a raw string plus an error reason.
 3. Write unit tests against generator samples, including the malformed and `new_field` cases.
 
-## Step 3: Bronze ingestion
+Status: COMPLETED. Implemented as the `spark/schemas/` package: `schemas.py`
+defines the typed Spark envelope/payload schemas for all six topics, and
+`parser.py` provides the strict, exception-free parser. Deviations: instead of
+returning a raw string plus an error reason, the parser returns typed
+`ParseSuccess` (normalised row dict) or `ParseFailure` (unmodified raw input,
+reason, message, optional field) dataclasses, and validation reuses the
+generator's Pydantic contracts (`generators.contracts.parse_event`) as the
+single source of truth. Tests cover generator samples, malformed JSON,
+schema-version changes, unexpected (`new_field`), missing and invalid fields,
+and cross-field validation.
+
+## Step 3: Bronze ingestion — COMPLETED
 
 1. Build one streaming job, parameterized by topic, that reads Kafka and keeps the raw value, key, topic, partition, offset and Kafka timestamp.
 2. Write append-only Delta to `s3a://bronze/<topic>`, with one checkpoint per topic under `s3a://checkpoints/`.
@@ -31,20 +53,61 @@ Status: done. `make topics` (and `make topics CHECK=1`) manages the contract in
 4. Add `make stream-bronze`.
 5. Done when row counts in bronze plus the DLQ equal the events produced, duplicates included.
 
-## Step 4: Verify with the file backfill path
+Status: COMPLETED (verified by Step 4). `spark/streaming/bronze.py` (driven by
+`run_bronze.py` / `scripts/stream_bronze.sh`) handles all six topics in one
+Spark application by default, or a single topic with `TOPIC=...`;
+`make stream-bronze` also supports `ONCE=1`, `MAX_OFFSETS_PER_TRIGGER` and
+`TRIGGER_INTERVAL`. Deviations and details:
+
+- Checkpoints are one per topic under `s3a://checkpoints/bronze/<topic>` (an
+  extra `bronze/` prefix), and the checkpoint directory holds a stream identity
+  file used for idempotent Delta transaction IDs.
+- Bronze stores only raw `value`/`key` bytes, Kafka metadata
+  (`topic`, `partition`, `offset`, `kafka_timestamp`,
+  `kafka_timestamp_type`) and `ingested_at`; valid records are not expanded
+  into parsed columns. Strict parsing only decides Bronze vs DLQ routing.
+- The Delta DLQ is physically one append-only table per source topic at
+  `s3a://bronze/_dlq/<topic>` (single-writer Delta constraint), not one shared
+  table. DLQ rows add error fields and `parser_version`; Kafka `dlq`
+  publication happens only after the Delta DLQ write succeeds and is
+  at-least-once.
+
+## Step 4: Verify with the file backfill path — COMPLETED
 
 1. Run `simulate` with the file sink, then `replay-dump` into Kafka.
 2. Compare bronze counts and checksums against the dump. This tests replay and offset recovery.
 3. Kill the stream mid-run and restart it. Confirm no data loss and that duplicates are the only extra rows.
 
-## Step 5: Silver layer
+Status: COMPLETED. Implemented by `make verify-bronze` /
+`scripts/verify_bronze_recovery.py` using the deterministic
+`generators/scenarios/verify_step4.yaml` fixture. Deviations and details:
+
+- The verifier is non-destructive and refuses to run unless the topic contract
+  is valid and the six source topics, Bronze tables and checkpoints are empty;
+  reset with `make nuke && make up-core && make topics` before running.
+- Malformed/schema-changed noise is disabled in the Step 4 fixture so every
+  dump record is replayable; duplicates, late flushes and clock skew remain
+  enabled.
+- The check applies a hard `SIGKILL` after every topic has committed a partial
+  micro-batch, restarts the same checkpoints with `ONCE=1`, and confirms no
+  data loss. "Duplicates are the only extra rows" was tightened: the run must
+  have no duplicate `(topic, partition, offset)` coordinates and no offset
+  gaps; generator duplicates remain distinct rows at distinct offsets.
+- Reconciliation compares per-topic counts and a SHA-256 multiset checksum
+  over topic, key bytes, raw JSONL value bytes and `ingest_time`, plus empty
+  Delta/Kafka DLQs, unchanged checkpoint identity and table schemas, and
+  append-only Delta logs (no remove actions). Artifacts live under
+  `data/verify/step4/`; shared comparison logic lives in
+  `spark/reconciliation.py`.
+
+## Step 5: Silver layer — COMPLETED
 
 1. Deduplicate by `event_id` using deterministic in-batch deduplication and Delta `MERGE`. Set the watermark on `event_time`, sized from the generator's late-data settings.
 2. Add validation rules (non-negative values, required fields) and route failures to the DLQ.
 3. Write one silver table per topic, partitioned by event date.
 4. Test with `--noise` on. Done when silver has zero duplicate `event_id` values.
 
-Status: done (2026-12-28). Silver reads Bronze Delta tables per topic with
+Status: COMPLETED (2026-12-28). Silver reads Bronze Delta tables per topic with
 checkpoints at `s3a://checkpoints/silver/<topic>`, writes typed flattened
 tables at `s3a://silver/<topic>` partitioned by `dt` (`DATE` from UTC
 `event_time`), and uses deterministic `row_number` dedup plus Delta `MERGE`
@@ -61,21 +124,35 @@ malformed, schema-changed, crafted validation, and crafted late records)
 passed with 4,248 unique Silver records, zero duplicate IDs, and exact
 quarantine/DLQ reconciliation. See [silver-ingestion.md](silver-ingestion.md).
 
-## Step 6: Dimensions into Postgres
+## Step 6: Dimensions into Postgres — COMPLETED
 
 1. Write a script that loads players, devices, game modes and servers from the generator into Postgres. Use a `game` database with an init SQL file.
 2. Join silver to the dimensions, for example for region and plan enrichment.
 3. Defer Debezium CDC until this works, because a static load comes first.
 
-Status: done (2026-12-28). Postgres `game.dims` contains `players`, `devices`,
-`game_modes` (composite key `game_id, mode`) and `servers`, created by
-`scripts/postgres_dims_schema.sql` and populated by the deterministic
-`scripts/load_dims_postgres.py` loader (hidden `PlayerTruth` excluded).
-`scripts/sync_dims.sh` / `spark/batch/sync_dims.py` snapshot the tables over
-JDBC into append-only `s3a://bronze/dim_*` snapshots and current-state
-`s3a://silver/dim_*` tables. Enrichment joins are verified by
-`make verify-dims`; raw Bronze dimensions remain available for the later
-Debezium CDC migration. See [dimensions.md](dimensions.md).
+Status: COMPLETED (2026-12-28). Postgres `game.dims` contains `players`,
+`devices`, `game_modes` (composite key `game_id, mode`) and `servers`, created
+by `scripts/postgres_dims_schema.sql` and populated by the deterministic
+`scripts/load_dims_postgres.py` loader (hidden `PlayerTruth` excluded). The
+schema is mounted into the Postgres init directory alongside
+`scripts/init_postgres.sql` (which creates the `airflow` database), and the
+loader also applies it because existing volumes are not re-initialized.
+Deviations from the initial plan:
+
+- The loader refreshes the four tables as an exact mirror in one transaction
+  using staging tables plus upsert/delete of missing keys, rather than a
+  truncate-and-insert or simple append.
+- Added a two-layer Spark JDBC snapshot beyond the initial bullet:
+  `scripts/sync_dims.sh` / `spark/batch/sync_dims.py` load the tables into
+  append-only `s3a://bronze/dim_*` snapshots and validated current-state
+  `s3a://silver/dim_*` tables (PostgreSQL JDBC driver supplied through
+  `spark-submit --packages`). Refresh is operator-driven with
+  `make load-dims` / `make sync-dims`; Airflow scheduling is not wired yet.
+- Enrichment joins are verified at query time (many-to-one, all keys resolve)
+  by `make verify-dims`; Silver event rows are not materialized with dimension
+  columns, and only the current snapshot is stored (no SCD Type 2 yet).
+- Raw Bronze dimensions remain available for the deferred Debezium CDC
+  migration (Step 12). See [dimensions.md](dimensions.md).
 
 ## Step 7: Gold streaming metrics
 
@@ -113,9 +190,9 @@ Fill in `observability.yml` with Prometheus and Grafana. Track Kafka consumer la
 
 ## Milestones
 
-| Milestone | Steps | Outcome |
-| --- | --- | --- |
-| A | 1 to 4 | Recoverable bronze layer |
-| B | 5 to 8 | End-to-end live dashboard |
-| C | 9 to 10 | Batch and an evaluated anti-cheat rules engine |
-| D | 11 to 12 | Production-style story |
+| Milestone | Steps | Outcome | Status |
+| --- | --- | --- | --- |
+| A | 1 to 4 | Recoverable bronze layer | COMPLETED |
+| B | 5 to 8 | End-to-end live dashboard | IN PROGRESS (Steps 5–6 completed; Steps 7–8 pending) |
+| C | 9 to 10 | Batch and an evaluated anti-cheat rules engine | PENDING |
+| D | 11 to 12 | Production-style story | PENDING |

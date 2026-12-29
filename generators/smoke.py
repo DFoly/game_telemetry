@@ -11,34 +11,17 @@ from datetime import UTC, datetime
 
 from .config import ScenarioConfig, load_config
 from .contracts import (
-    GAMEPLAY_TOPIC,
-    MATCH_TOPIC,
-    PURCHASES_TOPIC,
-    REPORTS_TOPIC,
-    SERVER_METRICS_TOPIC,
-    SESSION_TOPIC,
+    SOURCE_TOPICS,
+    TOPIC_EVENT_CLASSES,
     event_key,
     parse_event,
 )
 from .runner import run_simulation
 from .sinks import KafkaSink
 
-SMOKE_TOPICS = (
-    SESSION_TOPIC,
-    MATCH_TOPIC,
-    GAMEPLAY_TOPIC,
-    PURCHASES_TOPIC,
-    REPORTS_TOPIC,
-    SERVER_METRICS_TOPIC,
-)
-
+SMOKE_TOPICS = SOURCE_TOPICS
 REQUIRED_EVENT_TYPES = {
-    SESSION_TOPIC: {"login", "heartbeat", "logout"},
-    MATCH_TOPIC: {"queue_joined", "match_found", "match_started", "match_ended"},
-    GAMEPLAY_TOPIC: {"damage", "kill", "death", "score", "item_use"},
-    PURCHASES_TOPIC: {"purchase", "refund"},
-    REPORTS_TOPIC: {"player_report"},
-    SERVER_METRICS_TOPIC: {"snapshot"},
+    topic: set(classes) for topic, classes in TOPIC_EVENT_CLASSES.items()
 }
 
 SMOKE_HOUR_WEIGHTS = [0.0] * 24

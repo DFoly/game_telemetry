@@ -18,6 +18,7 @@ from .contracts import (
     REPORTS_TOPIC,
     SERVER_METRICS_TOPIC,
     SESSION_TOPIC,
+    SOURCE_TOPICS,
     EventEnvelope,
     event_key,
     parse_event,
@@ -35,14 +36,7 @@ from .validation import (
     validate_session_events,
 )
 
-TOPICS = (
-    SESSION_TOPIC,
-    MATCH_TOPIC,
-    GAMEPLAY_TOPIC,
-    PURCHASES_TOPIC,
-    REPORTS_TOPIC,
-    SERVER_METRICS_TOPIC,
-)
+TOPICS = SOURCE_TOPICS
 _TOPIC_SET = set(TOPICS)
 _DATE_PATTERN = re.compile(r"^dt=(\d{4}-\d{2}-\d{2})$")
 _PART_PATTERN = re.compile(r"^part-(.+)\.jsonl$")

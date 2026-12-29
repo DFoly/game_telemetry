@@ -23,11 +23,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import shutil
-import subprocess
 import sys
-import time
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -38,8 +35,6 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-
-from botocore.exceptions import ClientError  # noqa: E402
 
 from generators.backfill import (  # noqa: E402
     backfill_summary,
@@ -55,21 +50,27 @@ from generators.contracts import (  # noqa: E402
     serialize_event,
 )
 from generators.sinks import KafkaSink  # noqa: E402
-from scripts.manage_topics import DLQ_TOPIC, check_topic_contract  # noqa: E402
-from scripts.verify_bronze_recovery import (  # noqa: E402
-    SPARK_PACKAGES,
+from scripts.common import load_dotenv  # noqa: E402
+from scripts.manage_topics import DLQ_TOPIC  # noqa: E402
+from scripts.verification_common import (  # noqa: E402
     VerificationError,
-    _bootstrap_servers,
-    _bucket_names,
-    _format_failure,
-    _load_dotenv,
-    _prefix_has_objects,
-    _require_services,
-    _run,
-    _s3_client,
-    _stream_env as _bronze_stream_env,
-    _tail,
-    _topic_ranges,
+    bootstrap_servers,
+    collect_marker_json,
+    ensure_buckets,
+    format_failure,
+    fresh_state_issues,
+    log,
+    read_checkpoint_stream_ids,
+    require_services,
+    require_spark_files,
+    require_topic_contract,
+    run_command,
+    run_logged_script,
+    s3_client,
+    simulation_env,
+    spark_job_command,
+    stream_env,
+    topic_ranges,
 )
 from spark.reconciliation import EXPECTED_TOPICS  # noqa: E402
 from spark.silver_reconciliation import (  # noqa: E402
@@ -87,6 +88,13 @@ CRAFTED_LATE_ID = "verify-silver-late-0001"
 CRAFTED_VALIDATION_REASON = "validation:ingest_before_event"
 CRAFTED_LATE_REASON = "late:late_event_time"
 
+_log = log
+_load_dotenv = load_dotenv
+_run = run_command
+_topic_ranges = topic_ranges
+_bootstrap_servers = bootstrap_servers
+_format_failure = format_failure
+
 
 @dataclass(frozen=True, slots=True)
 class CraftedRecord:
@@ -98,85 +106,32 @@ class CraftedRecord:
     expected_reason: str
 
 
-def _log(message: str) -> None:
-    print(message, flush=True)
-
-
-def _ensure_silver_buckets(s3) -> None:
-    for bucket in ("bronze", "silver", "checkpoints"):
-        try:
-            s3.create_bucket(Bucket=bucket)
-        except ClientError as exc:
-            code = exc.response.get("Error", {}).get("Code")
-            if code not in {"BucketAlreadyOwnedByYou", "BucketAlreadyExists"}:
-                raise
-
-
 def _fresh_state_issues(s3, bootstrap: str) -> list[str]:
-    issues: list[str] = []
-    buckets = _bucket_names(s3)
+    return fresh_state_issues(
+        s3,
+        bootstrap,
+        buckets=("bronze", "silver"),
+        checkpoint_layers=("bronze", "silver"),
+        topic_ranges_fn=_topic_ranges,
+    )
 
-    for bucket in ("bronze", "silver"):
-        if bucket not in buckets:
-            continue
-        prefixes = [f"{topic}/" for topic in EXPECTED_TOPICS]
-        prefixes.append("_dlq/")
-        for prefix in prefixes:
-            if _prefix_has_objects(s3, bucket, prefix):
-                issues.append(f"s3a://{bucket}/{prefix} is not empty")
-    if "checkpoints" in buckets:
-        for layer in ("bronze", "silver"):
-            if _prefix_has_objects(s3, "checkpoints", f"{layer}/"):
-                issues.append(
-                    f"s3a://checkpoints/{layer} is not empty"
-                )
 
-    ranges = _topic_ranges(bootstrap, [*EXPECTED_TOPICS, DLQ_TOPIC])
-    for topic, partitions in ranges.items():
-        for partition, (low, high) in sorted(partitions.items()):
-            if low != 0 or high != 0:
-                issues.append(
-                    f"Kafka topic {topic}[{partition}] is not fresh "
-                    f"(offsets {low}..{high})"
-                )
-                break
-    return issues
+def _require_services() -> None:
+    require_services()
 
 
 def _require_silver_image() -> None:
-    result = _run(
-        [
-            "docker",
-            "exec",
-            "spark-master",
-            "test",
-            "-f",
+    require_spark_files(
+        (
             "/opt/app/spark/streaming/run_silver.py",
-            "-a",
-            "-f",
             "/opt/app/spark/verification/run_silver_reconciliation.py",
-        ],
-        check=False,
-    )
-    if result.returncode != 0:
-        raise VerificationError(
+        ),
+        message=(
             "the Spark image does not contain the Silver job; rebuild it "
             "with `make up-core`"
-        )
-
-
-def _require_topic_contract(bootstrap: str) -> None:
-    from confluent_kafka.admin import AdminClient
-
-    admin = AdminClient({"bootstrap.servers": bootstrap})
-    issues = check_topic_contract(admin)
-    if issues:
-        details = "\n".join(f"  - {issue}" for issue in issues)
-        raise VerificationError(
-            "Kafka topics do not satisfy the declared contract:\n"
-            f"{details}\n"
-            "Run `make topics` to create or repair the topics, then retry."
-        )
+        ),
+        runner=_run,
+    )
 
 
 def _validate_scenario(config: ScenarioConfig) -> None:
@@ -278,25 +233,30 @@ def _publish_crafted(
         sink.close()
 
 
+def _bronze_stream_env(*, once: bool) -> dict[str, str]:
+    return stream_env(
+        once=once,
+        values={
+            "MAX_OFFSETS_PER_TRIGGER": None,
+            "TRIGGER_INTERVAL": None,
+        },
+    )
+
+
 def _silver_stream_env(
     *,
     once: bool,
     watermark_delay: str | None = None,
     trigger_interval: str | None = None,
 ) -> dict[str, str]:
-    env = os.environ.copy()
-    env["TOPIC"] = ""
-    env["ONCE"] = "1" if once else "0"
-    env.pop("STARTING_VERSION", None)
-    if watermark_delay is None:
-        env.pop("WATERMARK_DELAY", None)
-    else:
-        env["WATERMARK_DELAY"] = watermark_delay
-    if trigger_interval is None:
-        env.pop("TRIGGER_INTERVAL", None)
-    else:
-        env["TRIGGER_INTERVAL"] = trigger_interval
-    return env
+    return stream_env(
+        once=once,
+        values={
+            "STARTING_VERSION": None,
+            "WATERMARK_DELAY": watermark_delay,
+            "TRIGGER_INTERVAL": trigger_interval,
+        },
+    )
 
 
 def _run_stream_script(
@@ -306,113 +266,22 @@ def _run_stream_script(
     env: Mapping[str, str],
     timeout: float,
 ) -> None:
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    with log_path.open("w", encoding="utf-8") as log_file:
-        try:
-            result = subprocess.run(
-                ["bash", script],
-                cwd=ROOT,
-                env=dict(env),
-                stdout=log_file,
-                stderr=subprocess.STDOUT,
-                text=True,
-                timeout=timeout,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise VerificationError(
-                f"{script} timed out after {timeout}s; log: {log_path}"
-            ) from exc
-    if result.returncode != 0:
-        raise VerificationError(
-            f"{script} failed with code {result.returncode}; "
-            f"log: {log_path}\n{_tail(log_path)}"
-        )
-
-
-def _read_stream_ids(
-    s3, topics: Sequence[str], *, filename: str
-) -> dict[str, str]:
-    identifiers: dict[str, str] = {}
-    for topic in topics:
-        key = f"silver/{topic}/{filename}"
-        body = s3.get_object(Bucket="checkpoints", Key=key)[
-            "Body"
-        ].read()
-        if len(body) < 2:
-            raise VerificationError(f"invalid stream identity file {key}")
-        length = int.from_bytes(body[:2], "big")
-        if len(body) < 2 + length:
-            raise VerificationError(f"truncated stream identity file {key}")
-        identifiers[topic] = body[2 : 2 + length].decode("utf-8").strip()
-    return identifiers
+    run_logged_script(script, log_path, env=env, timeout=timeout)
 
 
 def _spark_reconciliation_command() -> list[str]:
-    return [
-        "docker",
-        "exec",
-        "spark-master",
-        "/opt/spark/bin/spark-submit",
-        "--master",
-        "spark://spark-master:7077",
-        "--packages",
-        SPARK_PACKAGES,
-        "--conf",
-        "spark.jars.ivy=/ivy",
-        "--conf",
-        "spark.driver.host=spark-master",
-        "--conf",
-        "spark.cores.max=2",
-        "--conf",
-        "spark.executor.cores=1",
-        "--conf",
-        "spark.executor.memory=1g",
-        "--conf",
-        "spark.sql.shuffle.partitions=4",
-        "--conf",
-        "spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension",
-        "--conf",
-        "spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog",
-        "--conf",
-        "spark.hadoop.fs.s3a.endpoint=http://minio:9000",
-        "--conf",
-        f"spark.hadoop.fs.s3a.access.key={os.environ.get('MINIO_ROOT_USER', 'minioadmin')}",
-        "--conf",
-        f"spark.hadoop.fs.s3a.secret.key={os.environ.get('MINIO_ROOT_PASSWORD', 'minioadmin123')}",
-        "--conf",
-        "spark.hadoop.fs.s3a.path.style.access=true",
-        "--conf",
-        "spark.hadoop.fs.s3a.connection.ssl.enabled=false",
-        "--conf",
-        "spark.hadoop.fs.s3a.impl=org.apache.hadoop.fs.s3a.S3AFileSystem",
-        "/opt/app/spark/verification/run_silver_reconciliation.py",
-    ]
+    return spark_job_command(
+        "/opt/app/spark/verification/run_silver_reconciliation.py"
+    )
 
 
 def _collect_spark_results(timeout: float) -> dict[str, Any]:
-    result = _run(
+    return collect_marker_json(
         _spark_reconciliation_command(),
+        marker=SILVER_RECONCILIATION_MARKER,
         timeout=timeout,
-        check=False,
+        label="Spark Silver reconciliation",
     )
-    output = (result.stdout or "") + (result.stderr or "")
-    payloads = [
-        line.split(SILVER_RECONCILIATION_MARKER, 1)[1]
-        for line in output.splitlines()
-        if SILVER_RECONCILIATION_MARKER in line
-    ]
-    if result.returncode != 0 or not payloads:
-        raise VerificationError(
-            f"Spark Silver reconciliation failed with code "
-            f"{result.returncode}\n{output[-5000:]}"
-        )
-    try:
-        return json.loads(payloads[-1])
-    except json.JSONDecodeError as exc:
-        raise VerificationError(
-            f"could not parse Spark Silver reconciliation output: {exc}"
-        ) from exc
 
 
 def _raw_topic_counts(lines: Sequence[object]) -> Counter[str]:
@@ -607,8 +476,8 @@ def run(args: argparse.Namespace) -> None:
     _log("Step 5: checking local stack and fresh verification state")
     _require_services()
     _require_silver_image()
-    _require_topic_contract(bootstrap)
-    s3 = _s3_client()
+    require_topic_contract(bootstrap)
+    s3 = s3_client()
     issues = _fresh_state_issues(s3, bootstrap)
     if issues:
         details = "\n".join(f"  - {issue}" for issue in issues)
@@ -618,17 +487,14 @@ def run(args: argparse.Namespace) -> None:
             "Reset the local stack with `make nuke && make up-core`, then "
             "run `make topics`."
         )
-    _ensure_silver_buckets(s3)
+    ensure_buckets(s3, ("bronze", "silver", "checkpoints"))
     _log(f"  fresh state confirmed; work directory: {work_dir}")
 
     config = load_config(scenario)
     _validate_scenario(config)
 
     _log("Step 5: generating and validating the deterministic noisy dump")
-    simulate_env = os.environ.copy()
-    simulate_env["PYTHONPATH"] = str(ROOT) + os.pathsep + simulate_env.get(
-        "PYTHONPATH", ""
-    )
+    simulate_env = simulation_env()
     _run(
         [
             sys.executable,
@@ -729,8 +595,11 @@ def run(args: argparse.Namespace) -> None:
         env=_silver_stream_env(once=True),
         timeout=args.ingest_timeout,
     )
-    silver_ids_before = _read_stream_ids(
-        s3, EXPECTED_TOPICS, filename=SILVER_STREAM_ID_FILE
+    silver_ids_before = read_checkpoint_stream_ids(
+        s3,
+        layer="silver",
+        topics=EXPECTED_TOPICS,
+        filename=SILVER_STREAM_ID_FILE,
     )
 
     crafted = crafted_records(config)
@@ -764,8 +633,11 @@ def run(args: argparse.Namespace) -> None:
         env=_silver_stream_env(once=True),
         timeout=args.ingest_timeout,
     )
-    silver_ids_after = _read_stream_ids(
-        s3, EXPECTED_TOPICS, filename=SILVER_STREAM_ID_FILE
+    silver_ids_after = read_checkpoint_stream_ids(
+        s3,
+        layer="silver",
+        topics=EXPECTED_TOPICS,
+        filename=SILVER_STREAM_ID_FILE,
     )
 
     _log("Step 5: reconciling Bronze, Silver, quarantine and Kafka DLQ")

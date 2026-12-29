@@ -21,6 +21,8 @@ from generators.contracts import (
     REPORTS_TOPIC,
     SERVER_METRICS_TOPIC,
     SESSION_TOPIC,
+    SOURCE_TOPICS,
+    TOPIC_EVENT_CLASSES,
 )
 from spark.schemas import PAYLOAD_SCHEMAS, TOPIC_SCHEMAS, schema_for_topic
 from spark.tests.samples import EVENT_CLASSES
@@ -40,6 +42,11 @@ def test_registry_covers_every_event_topic() -> None:
     assert set(PAYLOAD_SCHEMAS) == EXPECTED_TOPICS
     for topic in EXPECTED_TOPICS:
         assert schema_for_topic(topic) is TOPIC_SCHEMAS[topic]
+
+
+def test_topic_registry_is_shared_across_contracts_and_schemas() -> None:
+    assert tuple(TOPIC_EVENT_CLASSES) == SOURCE_TOPICS
+    assert set(TOPIC_EVENT_CLASSES) == set(PAYLOAD_SCHEMAS)
 
 
 def test_unknown_topic_raises_clear_error() -> None:

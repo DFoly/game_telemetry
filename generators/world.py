@@ -10,20 +10,15 @@ from typing import TYPE_CHECKING, Any
 from .clock import Callback, Scheduler, SimulationClock
 from .config import ScenarioConfig
 from .contracts import (
-    GAMEPLAY_EVENT_CLASSES,
     GAMEPLAY_TOPIC,
-    MATCH_EVENT_CLASSES,
     MATCH_TOPIC,
-    PURCHASE_EVENT_CLASSES,
     PURCHASES_TOPIC,
-    REPORT_EVENT_CLASSES,
     REPORTS_TOPIC,
-    SERVER_METRICS_EVENT_CLASSES,
     SERVER_METRICS_TOPIC,
-    SESSION_EVENT_CLASSES,
     SESSION_TOPIC,
-    EventEnvelope,
+    TOPIC_EVENT_CLASSES,
     event_id_for,
+    event_key,
     serialize_event,
 )
 from .entities import Dimensions
@@ -91,8 +86,6 @@ class World:
         *,
         topic: str,
         event_type: str,
-        event_class: type[EventEnvelope[Any]],
-        key: str,
         natural_key: str,
         event_time: datetime,
         payload: object,
@@ -114,6 +107,7 @@ class World:
             self.events_suppressed += 1
             return
 
+        event_class = TOPIC_EVENT_CLASSES[topic][event_type]
         event = event_class(
             event_id=event_id,
             event_type=event_type,
@@ -127,7 +121,7 @@ class World:
         value, noise_kind = self.delivery.corrupt(event_id, raw)
         record = Record(
             topic=topic,
-            key=key,
+            key=event_key(topic, event),
             event=event,
             value=value,
             noise_kind=noise_kind,
@@ -157,12 +151,9 @@ class World:
         event_time: datetime,
         payload: object,
     ) -> None:
-        player_id = getattr(payload, "player_id")
         self.emit_event(
             topic=SESSION_TOPIC,
             event_type=event_type,
-            event_class=SESSION_EVENT_CLASSES[event_type],
-            key=player_id,
             natural_key=natural_key,
             event_time=event_time,
             payload=payload,
@@ -176,12 +167,9 @@ class World:
         event_time: datetime,
         payload: object,
     ) -> None:
-        player_id = getattr(payload, "player_id")
         self.emit_event(
             topic=MATCH_TOPIC,
             event_type=event_type,
-            event_class=MATCH_EVENT_CLASSES[event_type],
-            key=player_id,
             natural_key=natural_key,
             event_time=event_time,
             payload=payload,
@@ -194,12 +182,9 @@ class World:
         event_time: datetime,
         payload: object,
     ) -> None:
-        server_id = getattr(payload, "server_id")
         self.emit_event(
             topic=SERVER_METRICS_TOPIC,
             event_type="snapshot",
-            event_class=SERVER_METRICS_EVENT_CLASSES["snapshot"],
-            key=server_id,
             natural_key=natural_key,
             event_time=event_time,
             payload=payload,
@@ -213,12 +198,9 @@ class World:
         event_time: datetime,
         payload: object,
     ) -> None:
-        player_id = getattr(payload, "player_id")
         self.emit_event(
             topic=GAMEPLAY_TOPIC,
             event_type=event_type,
-            event_class=GAMEPLAY_EVENT_CLASSES[event_type],
-            key=player_id,
             natural_key=natural_key,
             event_time=event_time,
             payload=payload,
@@ -232,12 +214,9 @@ class World:
         event_time: datetime,
         payload: object,
     ) -> None:
-        player_id = getattr(payload, "player_id")
         self.emit_event(
             topic=PURCHASES_TOPIC,
             event_type=event_type,
-            event_class=PURCHASE_EVENT_CLASSES[event_type],
-            key=player_id,
             natural_key=natural_key,
             event_time=event_time,
             payload=payload,
@@ -250,12 +229,9 @@ class World:
         event_time: datetime,
         payload: object,
     ) -> None:
-        reporter_id = getattr(payload, "reporter_id")
         self.emit_event(
             topic=REPORTS_TOPIC,
             event_type="player_report",
-            event_class=REPORT_EVENT_CLASSES["player_report"],
-            key=reporter_id,
             natural_key=natural_key,
             event_time=event_time,
             payload=payload,

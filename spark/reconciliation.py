@@ -15,29 +15,15 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from generators.contracts import (
-    GAMEPLAY_TOPIC,
-    MATCH_TOPIC,
-    PURCHASES_TOPIC,
-    REPORTS_TOPIC,
-    SERVER_METRICS_TOPIC,
-    SESSION_TOPIC,
-    event_key,
-)
+from generators.contracts import SOURCE_TOPICS, event_key
+from spark.utils.checksums import sorted_line_checksum
 
 CANONICAL_SEPARATOR = "\x00"
 CHECKSUM_SEPARATOR = "\n"
 NULL_FIELD = "<null>"
 
 # Kafka and Delta store record timestamps at millisecond precision.
-EXPECTED_TOPICS = (
-    SESSION_TOPIC,
-    MATCH_TOPIC,
-    GAMEPLAY_TOPIC,
-    PURCHASES_TOPIC,
-    REPORTS_TOPIC,
-    SERVER_METRICS_TOPIC,
-)
+EXPECTED_TOPICS = SOURCE_TOPICS
 
 
 def timestamp_to_epoch_ms(value: datetime) -> int:
@@ -86,8 +72,7 @@ def record_fingerprint(
 def multiset_checksum(fingerprints: Iterable[str]) -> str:
     """Hash record fingerprints while preserving duplicate multiplicity."""
 
-    ordered = sorted(fingerprints)
-    return hashlib.sha256(CHECKSUM_SEPARATOR.join(ordered).encode("ascii")).hexdigest()
+    return sorted_line_checksum(fingerprints, encoding="ascii")
 
 
 @dataclass(frozen=True, slots=True)

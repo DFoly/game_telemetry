@@ -19,11 +19,9 @@ from spark.dimensions_model import (
     DEFAULT_SILVER_ROOT,
     DIMENSION_COLUMNS,
     DIMENSION_RAW_COLUMNS,
-    DIMENSION_RAW_DDL,
     DIMENSION_RAW_SCHEMAS,
     DIMENSION_SCHEMAS,
     DIMENSION_SILVER_COLUMNS,
-    DIMENSION_SILVER_DDL,
     DIMENSION_SILVER_SCHEMAS,
     DIMENSION_TABLES,
     PRIMARY_KEYS,
@@ -37,6 +35,7 @@ from spark.utils.delta import (
     transaction_app_id,
 )
 from spark.utils.session import build_spark_session
+from spark.utils.time import parse_iso_utc
 
 
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -162,7 +161,6 @@ def _ensure_dimension_tables(
             spark,
             DeltaTableSpec(
                 paths.raw,
-                DIMENSION_RAW_DDL[table],
                 DIMENSION_RAW_SCHEMAS[table],
                 append_only=True,
             ),
@@ -171,7 +169,6 @@ def _ensure_dimension_tables(
             spark,
             DeltaTableSpec(
                 paths.current,
-                DIMENSION_SILVER_DDL[table],
                 DIMENSION_SILVER_SCHEMAS[table],
                 append_only=False,
             ),
@@ -292,9 +289,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             silver_root=args.silver_root,
             snapshot_id=args.snapshot_id,
             loaded_at=(
-                datetime.fromisoformat(args.loaded_at.replace("Z", "+00:00"))
-                if args.loaded_at
-                else None
+                parse_iso_utc(args.loaded_at) if args.loaded_at else None
             ),
         )
     finally:

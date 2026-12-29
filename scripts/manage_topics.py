@@ -34,25 +34,13 @@ from confluent_kafka.admin import (  # noqa: E402
     ResourceType,
 )
 
-from generators.contracts import (  # noqa: E402
-    GAMEPLAY_TOPIC,
-    MATCH_TOPIC,
-    PURCHASES_TOPIC,
-    REPORTS_TOPIC,
-    SERVER_METRICS_TOPIC,
-    SESSION_TOPIC,
+from generators.contracts import SOURCE_TOPICS  # noqa: E402
+from scripts.common import (  # noqa: E402
+    DEFAULT_BOOTSTRAP_SERVERS,
+    load_dotenv,
 )
 
-SOURCE_TOPICS = (
-    SESSION_TOPIC,
-    MATCH_TOPIC,
-    GAMEPLAY_TOPIC,
-    PURCHASES_TOPIC,
-    REPORTS_TOPIC,
-    SERVER_METRICS_TOPIC,
-)
 DLQ_TOPIC = "dlq"
-DEFAULT_BOOTSTRAP_SERVERS = "localhost:9094"
 DEFAULT_ADMIN_TIMEOUT = 15.0
 DEFAULT_WAIT_SECONDS = 60.0
 
@@ -417,17 +405,6 @@ def format_reports(reports: Sequence[TopicReport]) -> str:
     return "\n".join(lines)
 
 
-def _load_dotenv(path: Path = ROOT / ".env") -> None:
-    if not path.exists():
-        return
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
-
-
 def wait_for_admin(
     bootstrap_servers: str,
     *,
@@ -485,7 +462,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    _load_dotenv()
+    load_dotenv()
     args = build_parser().parse_args(argv)
     bootstrap = args.bootstrap_servers or os.environ.get(
         "KAFKA_BOOTSTRAP_SERVERS", DEFAULT_BOOTSTRAP_SERVERS

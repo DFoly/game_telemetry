@@ -20,21 +20,18 @@ from spark.streaming.silver_model import (
     SILVER_TOPICS,
     silver_paths,
 )
+from spark.utils.delta import delta_identifier, read_delta
 from spark.utils.session import build_spark_session
 
 RESULT_MARKER = "SILVER_RECONCILIATION_JSON="
 
 
-def _delta_identifier(path: str) -> str:
-    return f"delta.`{path.replace('`', '``')}`"
-
-
 def _table_count(spark: SparkSession, path: str) -> int:
-    return int(spark.read.format("delta").load(path).count())
+    return int(read_delta(spark, path).count())
 
 
 def _silver_stats(spark: SparkSession, path: str) -> dict[str, Any]:
-    frame = spark.read.format("delta").load(path)
+    frame = read_delta(spark, path)
     row = frame.agg(
         F.count(F.lit(1)).alias("count"),
         F.countDistinct("event_id").alias("distinct_event_ids"),
@@ -71,7 +68,7 @@ def _silver_stats(spark: SparkSession, path: str) -> dict[str, Any]:
     ).collect()[0]
 
     detail = spark.sql(
-        f"DESCRIBE DETAIL {_delta_identifier(path)}"
+        f"DESCRIBE DETAIL {delta_identifier(path)}"
     ).collect()[0]
     partition_columns = list(detail["partitionColumns"] or [])
     return {
@@ -85,7 +82,7 @@ def _silver_stats(spark: SparkSession, path: str) -> dict[str, Any]:
 
 
 def _quarantine_stats(spark: SparkSession, path: str) -> dict[str, Any]:
-    frame = spark.read.format("delta").load(path)
+    frame = read_delta(spark, path)
     rows = (
         frame.groupBy("failed_stage", "error_reason")
         .agg(F.count(F.lit(1)).alias("count"))

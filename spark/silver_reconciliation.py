@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 
 from spark.reconciliation import EXPECTED_TOPICS
+from spark.utils.checksums import sorted_line_checksum
 
 
 def event_ids_checksum(event_ids: Iterable[str]) -> str:
     """Hash sorted event IDs exactly as the Spark verification job does."""
 
-    ordered = sorted(event_ids)
-    return hashlib.sha256("\n".join(ordered).encode("utf-8")).hexdigest()
+    return sorted_line_checksum(event_ids)
 
 
 @dataclass(frozen=True, slots=True)

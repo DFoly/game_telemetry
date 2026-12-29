@@ -7,6 +7,7 @@ from .parser import (
     ParseReason,
     ParseResult,
     ParseSuccess,
+    normalize_raw,
     parse_record,
 )
 from .schemas import (
@@ -26,6 +27,7 @@ __all__ = [
     "ParseReason",
     "ParseResult",
     "ParseSuccess",
+    "normalize_raw",
     "parse_record",
     "schema_for_topic",
 ]

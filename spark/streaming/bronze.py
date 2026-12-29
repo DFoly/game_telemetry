@@ -12,15 +12,19 @@ from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import StringType, StructField, StructType
 
-from spark.schemas import PARSER_VERSION, ParseFailure, ParseReason, parse_record
+from spark.schemas import (
+    PARSER_VERSION,
+    ParseFailure,
+    ParseReason,
+    normalize_raw,
+    parse_record,
+)
 from spark.streaming.bronze_model import (
     BRONZE_COLUMNS,
-    BRONZE_DDL,
     BRONZE_SCHEMA,
     BRONZE_TOPICS,
     DEFAULT_BRONZE_ROOT,
     DEFAULT_CHECKPOINT_ROOT,
-    DLQ_DDL,
     DLQ_KAFKA_TOPIC,
     DLQ_SCHEMA,
     StreamPaths,
@@ -34,7 +38,8 @@ from spark.utils.delta import (
     transaction_app_id,
 )
 from spark.utils.kafka import (
-    kafka_headers,
+    kafka_dlq_records,
+    kafka_timestamp_column,
     read_kafka_stream,
     write_kafka_records,
 )
@@ -64,16 +69,13 @@ def parse_failure_for_udf(
 ) -> tuple[str, str, str | None] | None:
     """Return DLQ details for a failed parse, or ``None`` for a valid record."""
 
+    raw = normalize_raw(raw)
     if raw is None:
         return (
             ParseReason.INVALID_JSON.value,
             "record is not valid JSON",
             None,
         )
-    if isinstance(raw, bytearray):
-        raw = bytes(raw)
-    elif isinstance(raw, memoryview):
-        raw = raw.tobytes()
 
     result = parse_record(topic, raw)
     if not isinstance(result, ParseFailure):
@@ -131,29 +133,22 @@ def failed_records(classified: DataFrame) -> DataFrame:
 def dlq_kafka_records(failures: DataFrame) -> DataFrame:
     """Build Kafka sink rows while retaining the original key and value bytes."""
 
-    timestamp_format = "yyyy-MM-dd'T'HH:mm:ss.SSSXXX"
-    headers = kafka_headers(
+    return kafka_dlq_records(
+        failures,
         {
             "source_topic": F.col("topic"),
             "source_partition": F.col("partition"),
             "source_offset": F.col("offset"),
-            "source_timestamp": F.date_format(
-                F.col("kafka_timestamp"), timestamp_format
+            "source_timestamp": kafka_timestamp_column(
+                F.col("kafka_timestamp")
             ),
             "source_timestamp_type": F.col("kafka_timestamp_type"),
             "error_reason": F.col("error_reason"),
             "error_field": F.col("error_field"),
             "error_message": F.col("error_message"),
             "parser_version": F.col("parser_version"),
-            "failed_at": F.date_format(
-                F.col("ingested_at"), timestamp_format
-            ),
-        }
-    )
-    return failures.select(
-        F.col("key"),
-        F.col("value"),
-        headers.alias("headers"),
+            "failed_at": kafka_timestamp_column(F.col("ingested_at")),
+        },
     )
 
 
@@ -219,7 +214,6 @@ def ensure_tables(spark: SparkSession, targets: Sequence[TopicTarget]) -> None:
             spark,
             DeltaTableSpec(
                 target.paths.bronze,
-                BRONZE_DDL,
                 BRONZE_SCHEMA,
             ),
         )
@@ -227,7 +221,6 @@ def ensure_tables(spark: SparkSession, targets: Sequence[TopicTarget]) -> None:
             spark,
             DeltaTableSpec(
                 target.paths.dlq,
-                DLQ_DDL,
                 DLQ_SCHEMA,
             ),
         )
