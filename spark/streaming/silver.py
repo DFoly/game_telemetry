@@ -59,7 +59,14 @@ from spark.utils.kafka import (
     write_kafka_records,
 )
 from spark.utils.session import build_spark_session
-from spark.utils.streaming import stop_queries, wait_for_queries
+from spark.utils.streaming import (
+    add_stream_arguments,
+    finalize_stream_arguments,
+    managed_streaming_queries,
+    start_foreach_batch_query,
+    stream_app_suffix,
+    wait_for_queries,
+)
 from spark.utils.time import parse_duration_seconds, parse_iso_utc
 
 ERROR_COLUMNS = (
@@ -611,16 +618,14 @@ def _start_query(
             dlq_topic=args.dlq_topic,
         )
 
-    writer = (
-        source.writeStream.foreachBatch(write_batch)
-        .option("checkpointLocation", target.paths.checkpoint)
-        .queryName(f"silver-{target.topic}")
+    return start_foreach_batch_query(
+        source,
+        write_batch,
+        checkpoint_location=target.paths.checkpoint,
+        query_name=f"silver-{target.topic}",
+        once=args.once,
+        trigger_interval=args.trigger_interval,
     )
-    if args.once:
-        writer = writer.trigger(availableNow=True)
-    else:
-        writer = writer.trigger(processingTime=args.trigger_interval)
-    return writer.start()
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -631,15 +636,14 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
             "queries."
         )
     )
-    parser.add_argument(
-        "--topic",
-        action="append",
-        choices=SILVER_TOPICS,
-        dest="topics",
-        help="Topic to process; may be repeated. Defaults to all topics.",
+    add_stream_arguments(
+        parser,
+        topics=SILVER_TOPICS,
+        dlq_topic=DLQ_KAFKA_TOPIC,
+        topic_help=(
+            "Topic to process; may be repeated. Defaults to all topics."
+        ),
     )
-    parser.add_argument("--bootstrap-servers", default="kafka:9092")
-    parser.add_argument("--dlq-topic", default=DLQ_KAFKA_TOPIC)
     parser.add_argument("--bronze-root", default=DEFAULT_BRONZE_ROOT)
     parser.add_argument("--silver-root", default=DEFAULT_SILVER_ROOT)
     parser.add_argument(
@@ -659,18 +663,9 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         default=0,
         help="Delta version to start a new Bronze read stream from.",
     )
-    parser.add_argument(
-        "--trigger-interval",
-        default="10 seconds",
-        help="Spark processing-time trigger for live mode.",
+    args = finalize_stream_arguments(
+        parser, parser.parse_args(argv), topics=SILVER_TOPICS
     )
-    parser.add_argument(
-        "--once",
-        action="store_true",
-        help="Process everything currently available, then exit.",
-    )
-    args = parser.parse_args(argv)
-    args.topics = list(dict.fromkeys(args.topics or SILVER_TOPICS))
     if args.starting_version < 0:
         parser.error("--starting-version must be zero or greater")
     try:
@@ -679,20 +674,13 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         )
     except ValueError as exc:
         parser.error(str(exc))
-    if not args.once and not args.trigger_interval.strip():
-        parser.error("--trigger-interval must not be empty")
     return args
 
 
 def run(args: argparse.Namespace) -> None:
-    if args.topics == list(SILVER_TOPICS):
-        suffix = "all"
-    else:
-        suffix = "-".join(args.topics)
+    suffix = stream_app_suffix(args.topics, SILVER_TOPICS)
     spark = build_spark_session(f"silver-ingestion-{suffix}")
-    queries = []
-
-    try:
+    with managed_streaming_queries(spark) as queries:
         targets = []
         for topic in args.topics:
             paths = silver_paths(
@@ -728,9 +716,6 @@ def run(args: argparse.Namespace) -> None:
             )
 
         wait_for_queries(queries, expect_completion=args.once)
-    finally:
-        stop_queries(queries)
-        spark.stop()
 
 
 def main(argv: Sequence[str] | None = None) -> int:

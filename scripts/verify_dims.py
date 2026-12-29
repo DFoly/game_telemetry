@@ -38,10 +38,7 @@ from scripts.verification_common import (  # noqa: E402
     run_command,
     spark_job_command,
 )
-from spark.dimensions_model import (  # noqa: E402
-    composite_key_checksum,
-    keys_checksum,
-)
+from spark.dimensions_model import composite_key_checksum  # noqa: E402
 
 DEFAULT_SCENARIO = ROOT / "generators" / "scenarios" / "verify_step5.yaml"
 DEFAULT_WORK_DIR = ROOT / "data" / "verify" / "step6"
@@ -59,10 +56,10 @@ def _key_checksum_from_rows(
 ) -> str:
     columns = COLUMNS[table]
     indexes = [columns.index(key) for key in PRIMARY_KEYS[table]]
-    keys = [tuple(str(row[index]) for index in indexes) for row in rows]
-    if len(PRIMARY_KEYS[table]) == 1:
-        return keys_checksum(key[0] for key in keys)
-    return composite_key_checksum(tuple(key) for key in keys)
+    keys = (
+        tuple(str(row[index]) for index in indexes) for row in rows
+    )
+    return composite_key_checksum(keys)
 
 
 def expected_dimension_state(

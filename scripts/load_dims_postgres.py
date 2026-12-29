@@ -11,9 +11,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -24,45 +23,20 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from generators.config import ScenarioConfig, load_config  # noqa: E402
+from generators.dimension_contract import (  # noqa: E402
+    DIMENSION_COLUMNS as COLUMNS,
+    DIMENSION_TABLES as LOAD_ORDER,
+    PRIMARY_KEYS,
+)
 from generators.dims import generate_dimensions  # noqa: E402
-from scripts.common import load_dotenv  # noqa: E402
+from scripts.common import (  # noqa: E402
+    load_dotenv,
+    postgres_connection_settings,
+)
 
 SCHEMA_PATH = ROOT / "scripts" / "postgres_dims_schema.sql"
 DEFAULT_CONFIG = ROOT / "generators" / "scenarios" / "demo.yaml"
-
-PLAYER_COLUMNS = (
-    "player_id",
-    "region",
-    "country",
-    "platform",
-    "account_created_at",
-    "birth_year_bucket",
-    "email_hash",
-    "plan",
-)
-DEVICE_COLUMNS = (
-    "device_id",
-    "player_id",
-    "platform",
-    "operating_system",
-    "client_version",
-)
-MODE_COLUMNS = ("game_id", "mode", "max_team_size", "ranked")
-SERVER_COLUMNS = ("server_id", "region", "capacity")
-
-COLUMNS: Mapping[str, tuple[str, ...]] = {
-    "players": PLAYER_COLUMNS,
-    "devices": DEVICE_COLUMNS,
-    "game_modes": MODE_COLUMNS,
-    "servers": SERVER_COLUMNS,
-}
-PRIMARY_KEYS: Mapping[str, tuple[str, ...]] = {
-    "players": ("player_id",),
-    "devices": ("device_id",),
-    "game_modes": ("game_id", "mode"),
-    "servers": ("server_id",),
-}
-LOAD_ORDER = ("players", "devices", "game_modes", "servers")
+DELETE_ORDER = ("devices", "players", "game_modes", "servers")
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,13 +110,7 @@ def dimension_rows(config: ScenarioConfig) -> DimensionRows:
 
 
 def connection_settings() -> dict[str, Any]:
-    return {
-        "host": os.environ.get("POSTGRES_HOST", "localhost"),
-        "port": int(os.environ.get("POSTGRES_PORT", "5433")),
-        "user": os.environ.get("POSTGRES_USER", "postgres"),
-        "password": os.environ.get("POSTGRES_PASSWORD", "postgres123"),
-        "dbname": os.environ.get("POSTGRES_DB", "game"),
-    }
+    return postgres_connection_settings()
 
 
 def _upsert_statement(table: str) -> str:
@@ -212,7 +180,7 @@ def refresh_dimensions(
                 cur.executemany(_upsert_statement(table), rows[table])
 
             # Remove children before parents so foreign keys stay satisfied.
-            for table in ("devices", "players", "game_modes", "servers"):
+            for table in DELETE_ORDER:
                 cur.execute(_delete_missing_statement(table, f"_stage_{table}"))
 
             for table in LOAD_ORDER:

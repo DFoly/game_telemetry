@@ -14,23 +14,17 @@ from pyspark.sql.types import (
     TimestampType,
 )
 
+from generators.dimension_contract import (
+    DIMENSION_COLUMNS,
+    DIMENSION_TABLES,
+    PRIMARY_KEYS,
+    SOURCE_TABLES,
+)
 from spark.utils.checksums import sorted_line_checksum
 from spark.utils.schema import column_names, field, schema_ddl
 
 DEFAULT_BRONZE_ROOT = "s3a://bronze"
 DEFAULT_SILVER_ROOT = "s3a://silver"
-DIMENSION_TABLES = ("players", "devices", "game_modes", "servers")
-PRIMARY_KEYS = MappingProxyType(
-    {
-        "players": ("player_id",),
-        "devices": ("device_id",),
-        "game_modes": ("game_id", "mode"),
-        "servers": ("server_id",),
-    }
-)
-SOURCE_TABLES = MappingProxyType(
-    {table: f"dims.{table}" for table in DIMENSION_TABLES}
-)
 
 
 _TYPED_FIELDS = {
@@ -66,16 +60,15 @@ _TYPED_FIELDS = {
 
 DIMENSION_SCHEMAS = MappingProxyType(
     {
-        table: StructType(fields)
-        for table, fields in _TYPED_FIELDS.items()
+        table: StructType(_TYPED_FIELDS[table])
+        for table in DIMENSION_TABLES
     }
 )
-DIMENSION_COLUMNS = MappingProxyType(
-    {
-        table: column_names(schema)
-        for table, schema in DIMENSION_SCHEMAS.items()
-    }
-)
+for _table in DIMENSION_TABLES:
+    if column_names(DIMENSION_SCHEMAS[_table]) != DIMENSION_COLUMNS[_table]:
+        raise RuntimeError(
+            f"Spark schema columns do not match dimension contract: {_table}"
+        )
 
 RAW_LINEAGE_FIELDS = [
     field("snapshot_id", StringType()),
@@ -83,6 +76,8 @@ RAW_LINEAGE_FIELDS = [
     field("source_table", StringType()),
 ]
 SILVER_LINEAGE_FIELDS = RAW_LINEAGE_FIELDS[:2]
+RAW_LINEAGE_COLUMNS = column_names(StructType(RAW_LINEAGE_FIELDS))
+SILVER_LINEAGE_COLUMNS = RAW_LINEAGE_COLUMNS[:2]
 
 DIMENSION_RAW_SCHEMAS = MappingProxyType(
     {
@@ -98,14 +93,14 @@ DIMENSION_SILVER_SCHEMAS = MappingProxyType(
 )
 DIMENSION_RAW_COLUMNS = MappingProxyType(
     {
-        table: column_names(schema)
-        for table, schema in DIMENSION_RAW_SCHEMAS.items()
+        table: DIMENSION_COLUMNS[table] + RAW_LINEAGE_COLUMNS
+        for table in DIMENSION_TABLES
     }
 )
 DIMENSION_SILVER_COLUMNS = MappingProxyType(
     {
-        table: column_names(schema)
-        for table, schema in DIMENSION_SILVER_SCHEMAS.items()
+        table: DIMENSION_COLUMNS[table] + SILVER_LINEAGE_COLUMNS
+        for table in DIMENSION_TABLES
     }
 )
 
