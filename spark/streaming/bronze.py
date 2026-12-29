@@ -44,7 +44,14 @@ from spark.utils.kafka import (
     write_kafka_records,
 )
 from spark.utils.session import build_spark_session
-from spark.utils.streaming import stop_queries, wait_for_queries
+from spark.utils.streaming import (
+    add_stream_arguments,
+    finalize_stream_arguments,
+    managed_streaming_queries,
+    start_foreach_batch_query,
+    stream_app_suffix,
+    wait_for_queries,
+)
 
 _PARSE_ERROR_SCHEMA = StructType(
     [
@@ -246,16 +253,14 @@ def _start_query(
             dlq_topic=args.dlq_topic,
         )
 
-    writer = (
-        source.writeStream.foreachBatch(write_batch)
-        .option("checkpointLocation", target.paths.checkpoint)
-        .queryName(f"bronze-{target.topic}")
+    return start_foreach_batch_query(
+        source,
+        write_batch,
+        checkpoint_location=target.paths.checkpoint,
+        query_name=f"bronze-{target.topic}",
+        once=args.once,
+        trigger_interval=args.trigger_interval,
     )
-    if args.once:
-        writer = writer.trigger(availableNow=True)
-    else:
-        writer = writer.trigger(processingTime=args.trigger_interval)
-    return writer.start()
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -265,17 +270,12 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
             "With no --topic, all six event topics run as independent queries."
         )
     )
-    parser.add_argument(
-        "--topic",
-        action="append",
-        choices=BRONZE_TOPICS,
-        dest="topics",
-        help="Topic to ingest; may be repeated. Defaults to all topics.",
+    add_stream_arguments(
+        parser,
+        topics=BRONZE_TOPICS,
+        dlq_topic=DLQ_KAFKA_TOPIC,
+        topic_help="Topic to ingest; may be repeated. Defaults to all topics.",
     )
-    parser.add_argument(
-        "--bootstrap-servers", default="kafka:9092"
-    )
-    parser.add_argument("--dlq-topic", default=DLQ_KAFKA_TOPIC)
     parser.add_argument("--bronze-root", default=DEFAULT_BRONZE_ROOT)
     parser.add_argument("--checkpoint-root", default=DEFAULT_CHECKPOINT_ROOT)
     parser.add_argument(
@@ -284,34 +284,18 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         default=10_000,
         help="Bound each micro-batch; zero removes the limit.",
     )
-    parser.add_argument(
-        "--trigger-interval",
-        default="10 seconds",
-        help="Spark processing-time trigger for live mode.",
+    args = finalize_stream_arguments(
+        parser, parser.parse_args(argv), topics=BRONZE_TOPICS
     )
-    parser.add_argument(
-        "--once",
-        action="store_true",
-        help="Process everything currently available, then exit.",
-    )
-    args = parser.parse_args(argv)
-    args.topics = list(dict.fromkeys(args.topics or BRONZE_TOPICS))
     if args.max_offsets_per_trigger < 0:
         parser.error("--max-offsets-per-trigger must be zero or greater")
-    if not args.once and not args.trigger_interval.strip():
-        parser.error("--trigger-interval must not be empty")
     return args
 
 
 def run(args: argparse.Namespace) -> None:
-    if args.topics == list(BRONZE_TOPICS):
-        suffix = "all"
-    else:
-        suffix = "-".join(args.topics)
+    suffix = stream_app_suffix(args.topics, BRONZE_TOPICS)
     spark = build_spark_session(f"bronze-ingestion-{suffix}")
-    queries = []
-
-    try:
+    with managed_streaming_queries(spark) as queries:
         targets = []
         for topic in args.topics:
             paths = stream_paths(
@@ -347,9 +331,6 @@ def run(args: argparse.Namespace) -> None:
             )
 
         wait_for_queries(queries, expect_completion=args.once)
-    finally:
-        stop_queries(queries)
-        spark.stop()
 
 
 def main(argv: Sequence[str] | None = None) -> int:

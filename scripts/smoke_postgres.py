@@ -1,14 +1,24 @@
 import os
 import sys
+from pathlib import Path
+
 import psycopg
 
-HOST = os.getenv("POSTGRES_HOST", "localhost")
-PORT = int(os.getenv("POSTGRES_PORT", "5433"))
-USER = os.getenv("POSTGRES_USER", "postgres")
-PASSWORD = os.getenv("POSTGRES_PASSWORD", "postgres123")
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.common import postgres_connection_settings  # noqa: E402
+
+SETTINGS = postgres_connection_settings()
+
 
 def connect(db):
-    return psycopg.connect(host=HOST, port=PORT, user=USER, password=PASSWORD, dbname=db, autocommit=True)
+    return psycopg.connect(
+        **{**SETTINGS, "dbname": db},
+        autocommit=True,
+    )
+
 
 with connect(os.getenv("POSTGRES_DB", "game")) as conn:
     cur = conn.cursor()

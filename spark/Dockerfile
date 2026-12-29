@@ -16,6 +16,7 @@ RUN uv python install 3.12 \
 COPY spark /opt/app/spark
 COPY generators/__init__.py /opt/app/generators/__init__.py
 COPY generators/contracts.py /opt/app/generators/contracts.py
+COPY generators/dimension_contract.py /opt/app/generators/dimension_contract.py
 RUN /opt/venv/bin/python -c \
       "import pathlib, site; pathlib.Path(site.getsitepackages()[0], 'game_telemetry.pth').write_text('/opt/app\n')" \
  && chmod -R a+rX /opt/app

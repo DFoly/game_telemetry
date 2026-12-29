@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 from datetime import UTC, datetime
 
@@ -12,7 +13,15 @@ from spark.utils.checksums import sorted_line_checksum
 from spark.utils.delta import DeltaTableSpec, transaction_app_id
 from spark.utils.schema import column_names, schema_ddl
 from spark.utils.session import DEFAULT_SPARK_CONFIG
-from spark.utils.streaming import stop_queries, wait_for_queries
+from spark.utils.streaming import (
+    add_stream_arguments,
+    finalize_stream_arguments,
+    managed_streaming_queries,
+    start_foreach_batch_query,
+    stop_queries,
+    stream_app_suffix,
+    wait_for_queries,
+)
 from spark.utils.time import parse_duration_seconds, parse_iso_utc
 
 
@@ -133,3 +142,124 @@ def test_live_wait_rejects_an_unexpected_stop() -> None:
 
     stop_queries([running])
     assert running.stop_calls == 1
+
+
+def _stream_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser()
+    add_stream_arguments(
+        parser,
+        topics=("a", "b"),
+        dlq_topic="dlq",
+        topic_help="topics",
+    )
+    return parser
+
+
+def test_stream_argument_helpers_deduplicate_topics_and_validate() -> None:
+    parser = _stream_parser()
+    args = finalize_stream_arguments(
+        parser,
+        parser.parse_args(["--topic", "a", "--topic", "b", "--topic", "a"]),
+        topics=("a", "b"),
+    )
+
+    assert args.topics == ["a", "b"]
+    assert args.bootstrap_servers == "kafka:9092"
+    assert args.dlq_topic == "dlq"
+
+    defaulted = finalize_stream_arguments(
+        parser, parser.parse_args([]), topics=("a", "b")
+    )
+    assert defaulted.topics == ["a", "b"]
+
+    invalid = parser.parse_args(["--trigger-interval", " "])
+    with pytest.raises(SystemExit):
+        finalize_stream_arguments(parser, invalid, topics=("a", "b"))
+
+
+def test_stream_app_suffix_marks_all_topics() -> None:
+    assert stream_app_suffix(("a", "b"), ("a", "b")) == "all"
+    assert stream_app_suffix(("b",), ("a", "b")) == "b"
+
+
+class _FakeWriter:
+    def __init__(self) -> None:
+        self.batch_fn = None
+        self.options: dict[str, str] = {}
+        self.query_name = ""
+        self.trigger_kwargs: dict[str, object] = {}
+        self.started = False
+
+    def foreachBatch(self, fn):
+        self.batch_fn = fn
+        return self
+
+    def option(self, key: str, value: str):
+        self.options[key] = value
+        return self
+
+    def queryName(self, name: str):
+        self.query_name = name
+        return self
+
+    def trigger(self, **kwargs):
+        self.trigger_kwargs = kwargs
+        return self
+
+    def start(self):
+        self.started = True
+        return self
+
+
+class _FakeStreamingFrame:
+    def __init__(self) -> None:
+        self.writeStream = _FakeWriter()
+
+
+def test_start_foreach_batch_query_sets_checkpoint_and_trigger() -> None:
+    source = _FakeStreamingFrame()
+
+    def write_batch(_frame, _batch_id: int) -> None:
+        pass
+
+    once_query = start_foreach_batch_query(
+        source,
+        write_batch,
+        checkpoint_location="s3a://checkpoints/job",
+        query_name="job-a",
+        once=True,
+        trigger_interval="10 seconds",
+    )
+    writer = source.writeStream
+    assert once_query.started
+    assert writer.batch_fn is write_batch
+    assert writer.options == {"checkpointLocation": "s3a://checkpoints/job"}
+    assert writer.query_name == "job-a"
+    assert writer.trigger_kwargs == {"availableNow": True}
+
+    live_source = _FakeStreamingFrame()
+    start_foreach_batch_query(
+        live_source,
+        write_batch,
+        checkpoint_location="s3a://checkpoints/live",
+        query_name="job-live",
+        once=False,
+        trigger_interval="5 seconds",
+    )
+    assert live_source.writeStream.trigger_kwargs == {
+        "processingTime": "5 seconds"
+    }
+
+
+def test_managed_streaming_queries_stops_queries_and_spark() -> None:
+    class _Spark:
+        stopped = False
+
+        def stop(self) -> None:
+            self.stopped = True
+
+    spark = _Spark()
+    with managed_streaming_queries(spark) as queries:
+        queries.append(_Query("running", active=True))
+    assert queries[0].stop_calls == 1
+    assert spark.stopped
