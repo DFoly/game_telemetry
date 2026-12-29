@@ -1,6 +1,6 @@
 # Next Steps: Game Telemetry Platform
 
-Build the ingestion path in this order: topics, schemas, bronze, silver, gold, then batch, serving and hardening. Each step lists a done-when check. Steps 0–6 are **COMPLETED**; Step 7 is next.
+Build the ingestion path in this order: topics, schemas, bronze, silver, gold, then batch, serving and hardening. Each step lists a done-when check. Steps 0–7 are **COMPLETED**; Step 8 is next.
 
 ## Step 0: Lock in the generator — COMPLETED
 
@@ -154,11 +154,37 @@ Deviations from the initial plan:
 - Raw Bronze dimensions remain available for the deferred Debezium CDC
   migration (Step 12). See [dimensions.md](dimensions.md).
 
-## Step 7: Gold streaming metrics
+## Step 7: Gold streaming metrics — COMPLETED
 
 1. One-minute windows for concurrent users, queue-time p95, server health and active matches.
 2. Anti-cheat features per player: headshot rate, reaction time, accuracy, `pre_aimed` ratio, and report counts. Combine them into rule-based flags.
 3. Write to Delta and to Postgres through `foreachBatch` upserts.
+
+Status: COMPLETED (2026-12-29). Implemented four live Gold Delta tables
+(`gold.live_ccu_1m`, `gold.live_matchmaking_1m`, `gold.server_health_1m`,
+`gold.anti_cheat_flags`) from Silver Delta with Structured Streaming `update`
+mode, one-minute event-time windows, one-hour anti-cheat feature windows,
+current-snapshot dimension enrichment, and keyed `foreachBatch` upserts into
+both `s3a://gold/<table>` and Postgres `serving.*` (psycopg transactional
+upserts). `make stream-gold` / `make verify-gold`; see
+[gold-metrics.md](gold-metrics.md). Details and deviations:
+
+- Structured Streaming rejects `countDistinct`; one-minute window distinct
+  counts use bounded `size(collect_set(...))` aggregations instead.
+- Postgres `serving.anti_cheat_flags` keeps one latest row per player (update
+  guarded by `EXCLUDED.window_start >= current.window_start`), while Delta
+  retains per-window history for all four tables.
+- Anti-cheat baseline thresholds (5 damage events, accuracy 0.45, headshot
+  rate 0.30, reaction 350 ms, pre-aim ratio 0.35, 2 reports) are configurable
+  via CLI/stream env and remain to be tuned against `PlayerTruth` in Step 10.
+  Hidden truth columns are excluded from Gold and serving.
+- `make verify-gold` reconciled the deterministic Step 5 fixture: 178 CCU,
+  73 matchmaking, 173 server-health and 54 anti-cheat rows (24 flagged players)
+  matched Delta, batch recomputation and Postgres; rerun changed no rows or
+  stream identities.
+- Not yet included: Grafana dashboards (Step 8), Airflow scheduling/compaction
+  and batch rebuilds (Step 9), anti-cheat precision/recall evaluation (Step 10),
+  and Debezium CDC (Step 12).
 
 ## Step 8: Serving and dashboards
 
@@ -193,6 +219,6 @@ Fill in `observability.yml` with Prometheus and Grafana. Track Kafka consumer la
 | Milestone | Steps | Outcome | Status |
 | --- | --- | --- | --- |
 | A | 1 to 4 | Recoverable bronze layer | COMPLETED |
-| B | 5 to 8 | End-to-end live dashboard | IN PROGRESS (Steps 5–6 completed; Steps 7–8 pending) |
+| B | 5 to 8 | End-to-end live dashboard | IN PROGRESS (Steps 5–7 completed; Step 8 pending) |
 | C | 9 to 10 | Batch and an evaluated anti-cheat rules engine | PENDING |
 | D | 11 to 12 | Production-style story | PENDING |

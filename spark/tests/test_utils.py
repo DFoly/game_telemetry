@@ -187,6 +187,7 @@ class _FakeWriter:
         self.batch_fn = None
         self.options: dict[str, str] = {}
         self.query_name = ""
+        self.output_mode: str | None = None
         self.trigger_kwargs: dict[str, object] = {}
         self.started = False
 
@@ -200,6 +201,10 @@ class _FakeWriter:
 
     def queryName(self, name: str):
         self.query_name = name
+        return self
+
+    def outputMode(self, mode: str):
+        self.output_mode = mode
         return self
 
     def trigger(self, **kwargs):
@@ -249,6 +254,18 @@ def test_start_foreach_batch_query_sets_checkpoint_and_trigger() -> None:
     assert live_source.writeStream.trigger_kwargs == {
         "processingTime": "5 seconds"
     }
+
+    update_source = _FakeStreamingFrame()
+    start_foreach_batch_query(
+        update_source,
+        write_batch,
+        checkpoint_location="s3a://checkpoints/update",
+        query_name="job-update",
+        once=True,
+        trigger_interval="5 seconds",
+        output_mode="update",
+    )
+    assert update_source.writeStream.output_mode == "update"
 
 
 def test_managed_streaming_queries_stops_queries_and_spark() -> None:

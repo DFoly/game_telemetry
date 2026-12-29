@@ -1,0 +1,263 @@
+# Streaming Gold Metrics and Postgres Serving
+
+Status: **Implemented (Step 7, 2026-12-29)**
+
+Step 7 turns the typed, deduplicated Silver Delta tables into four live Gold
+products and mirrors them into Postgres serving tables for Step 8 dashboards.
+
+```text
+s3a://silver/session_events  ──► gold.live_ccu_1m        ──┐
+s3a://silver/match_events   ──► gold.live_matchmaking_1m ─┤
+s3a://silver/server_metrics ──► gold.server_health_1m    ─┤
+s3a://silver/gameplay_events ─┐                            │
+s3a://silver/reports         ─┴► gold.anti_cheat_flags   ─┤
+s3a://silver/dim_*           ──► current-snapshot joins   ─┤
+                                                             ▼
+                              Delta s3a://gold/*  +  Postgres serving.*
+```
+
+Hidden `PlayerTruth` fields are never read or written by Gold or serving
+tables. Step 10 evaluates the flags against hidden truth offline.
+
+## Streaming model
+
+- **Source:** each Gold query reads its Silver Delta table(s) with Structured
+  Streaming and `skipChangeCommits=true`, starting at Silver version `0` when
+  the Gold checkpoint has no offsets yet.
+- **Output mode:** `update` with `foreachBatch` so windows become visible as
+  events arrive instead of waiting for the two-hour watermark to close them.
+- **Checkpoints and identities:** `s3a://checkpoints/gold/<table>` stores the
+  query checkpoint and a stable `_gold_stream_id` identity file.
+- **Watermark:** default `2 hours`, matching the Silver lateness allowance
+  (`--watermark-delay` overrides).
+- **Windows:** one-minute tumbling event-time windows for the three live metric
+  tables (`--window-duration`), and one-hour tumbling windows for anti-cheat
+  features (`--feature-window`).
+- **Idempotent writes:** every batch has natural keys. Each micro-batch merges
+  updates into its Delta Gold table first (`MERGE` on the Delta primary key),
+  then upserts the same rows into Postgres in one transaction
+  (`INSERT ... ON CONFLICT DO UPDATE`). If Postgres fails, the batch fails and
+  Spark retries it safely.
+- **Dimension enrichment:** current `s3a://silver/dim_*` snapshots are read as
+  batch DataFrames inside `foreachBatch` (and reconciliation) and
+  left-joined:
+  - `game_modes`: `ranked`, `max_team_size` for matchmaking;
+  - `servers`: canonical `region`, `capacity` for server health;
+  - `players`: canonical `region`, `plan` for anti-cheat.
+  Event fields remain the fallback when a dimension snapshot is absent. These
+  are current-snapshot joins; historical SCD2 joins wait for CDC.
+
+### Exact distinct counts in Structured Streaming
+
+Spark rejects `countDistinct` in streaming aggregations. The one-minute
+windows use bounded `size(collect_set(...))` aggregations to compute exact
+distinct active sessions/players and match counts without relying on
+approximate distinct counts. The window state is bounded by the watermark.
+
+## Delta Gold tables
+
+All tables live at `s3a://gold/<table>`, are non-append-only Delta tables, and
+include `updated_at` (Gold write timestamp, UTC). Schemas, columns, primary
+keys, and DDL are defined once in `spark/streaming/gold_model.py` and shared by
+the job, reconciliation, and tests.
+
+### `gold.live_ccu_1m`
+
+Source: `silver.session_events`, grouped by one-minute window, `region`
+(`ip_region`), and `platform`.
+
+| Column | Type | Definition |
+| --- | --- | --- |
+| `window_start`, `window_end` | `TIMESTAMP` | 1-minute event-time window |
+| `region`, `platform` | `STRING` | session event dimensions |
+| `active_sessions`, `active_players` | `BIGINT` | distinct sessions/players with any session event in the window |
+| `logins`, `logouts`, `heartbeats` | `BIGINT` | event-type counts |
+| `updated_at` | `TIMESTAMP` | Gold write timestamp |
+
+Primary key: `(window_start, region, platform)`.
+
+Presence-based CCU: a session is active in each minute it emits a login,
+heartbeat, or logout event. Exact interval-overlap CCU is deferred.
+
+### `gold.live_matchmaking_1m`
+
+Source: `silver.match_events`, grouped by one-minute window, `region`,
+`game_id`, and `mode`, enriched from `dim_game_modes`.
+
+| Column | Type | Definition |
+| --- | --- | --- |
+| `window_start`, `window_end` | `TIMESTAMP` | 1-minute event-time window |
+| `region`, `game_id`, `mode` | `STRING` | match dimensions |
+| `ranked`, `max_team_size` | `BOOLEAN`, `INT` | from `dim_game_modes`; `ranked` falls back to event value |
+| `queue_joined` | `BIGINT` | `queue_joined` event count |
+| `matches_found`, `matches_started`, `matches_ended` | `BIGINT` | distinct `match_id` per event type |
+| `matches_in_progress` | `BIGINT` | `matches_started - matches_ended` for the window |
+| `queue_time_samples` | `BIGINT` | non-null `queue_time_ms` on `match_found` |
+| `queue_time_p50_ms`, `queue_time_p95_ms`, `queue_time_max_ms` | `DOUBLE` | percentile/max queue time from `match_found` |
+| `updated_at` | `TIMESTAMP` | Gold write timestamp |
+
+Primary key: `(window_start, region, game_id, mode)`.
+
+`matches_in_progress` is the net lifecycle change in the window and can be
+negative when matches started earlier end in this window. Point-in-time active
+matches appear in `server_health_1m` from server snapshots.
+
+### `gold.server_health_1m`
+
+Source: `silver.server_metrics`, grouped by one-minute window and `server_id`,
+enriched from `dim_servers`.
+
+| Column | Type | Definition |
+| --- | --- | --- |
+| `window_start`, `window_end` | `TIMESTAMP` | 1-minute event-time window |
+| `server_id`, `region`, `capacity` | `STRING`, `STRING`, `INT` | server identity plus dimension context/fallback |
+| `snapshot_count` | `BIGINT` | metric snapshots in the minute |
+| `ping_p95_ms` | `DOUBLE` | p95 ping |
+| `tick_rate_avg_hz`, `packet_loss_avg_pct`, `cpu_avg_pct`, `players_avg` | `DOUBLE` | snapshot averages |
+| `occupancy_pct` | `DOUBLE` | `100 * avg(player_count / capacity)` |
+| `active_matches_avg`, `active_matches_max` | `DOUBLE`, `BIGINT` | snapshot active-match occupancy |
+| `degraded_snapshots`, `degraded_seconds` | `BIGINT`, `DOUBLE` | degraded snapshot count and approximate seconds |
+| `updated_at` | `TIMESTAMP` | Gold write timestamp |
+
+Primary key: `(window_start, server_id)`.
+
+`--snapshot-interval-seconds` defaults to `30` and only converts degraded
+snapshot counts into approximate `degraded_seconds`.
+
+### `gold.anti_cheat_flags`
+
+Sources: `silver.gameplay_events` (`damage`, `kill`, `death`) and
+`silver.reports` mapped from `target_id` to `player_id`. Both streams are
+normalized and unioned, watermarked, then grouped by a tumbling window
+(default one hour) and `player_id`, and enriched from `dim_players`.
+
+| Column | Type | Definition |
+| --- | --- | --- |
+| `window_start`, `window_end` | `TIMESTAMP` | feature window |
+| `player_id`, `region`, `plan` | `STRING` | player key plus current dimension context |
+| `damage_events` | `BIGINT` | damage events |
+| `shots_fired`, `shots_hit`, `accuracy` | `BIGINT`, `BIGINT`, `DOUBLE` | damage-event sums and ratio (0 when no shots) |
+| `kills`, `deaths`, `headshots`, `headshot_rate` | `BIGINT`×3, `DOUBLE` | kill/death counts and headshot ratio |
+| `pre_aimed`, `pre_aim_ratio` | `BIGINT`, `DOUBLE` | damage events with `pre_aimed=true` and ratio |
+| `mean_reaction_ms` | `DOUBLE` | mean damage-event reaction time (nullable) |
+| `reports_received` | `BIGINT` | report events targeting this player |
+| `flag_aim`, `flag_info`, `flag_reported`, `flagged` | `BOOLEAN` | rule results |
+| `flag_reasons` | `ARRAY<STRING>` | deterministic reason codes |
+| `updated_at` | `TIMESTAMP` | Gold write timestamp |
+
+Delta primary key: `(window_start, player_id)`; Delta retains per-window
+history.
+
+Default rule thresholds (all overridable by CLI/`stream_gold.sh` env and tuned
+in Step 10):
+
+- sample gate: `damage_events >= 5`;
+- `flag_aim`: accuracy `>= 0.45`, headshot rate `>= 0.30`, or mean reaction
+  time `<= 350 ms`;
+- `flag_info`: pre-aim ratio `>= 0.35` or mean reaction time `<= 350 ms`;
+- `flag_reported`: `reports_received >= 2` (independent of the sample gate);
+- reason codes in order: `aim:accuracy`, `aim:headshot`, `aim:reaction`,
+  `info:pre_aim`, `info:reaction`, `reported`.
+
+## Postgres serving schema
+
+The existing `game` database gains a `serving` schema (separate from `dims`)
+defined idempotently in `scripts/postgres_serving_schema.sql` and mounted into
+fresh Postgres init as `03-serving-schema.sql`. The Gold job also applies the
+DDL at startup, so an existing volume is upgraded safely.
+
+| Postgres table | Primary key | Contract |
+| --- | --- | --- |
+| `serving.live_ccu_1m` | `(window_start, region, platform)` | mirrors `gold.live_ccu_1m` |
+| `serving.live_matchmaking_1m` | `(window_start, region, game_id, mode)` | mirrors `gold.live_matchmaking_1m` |
+| `serving.server_health_1m` | `(window_start, server_id)` | mirrors `gold.server_health_1m` |
+| `serving.anti_cheat_flags` | `player_id` | latest window per player |
+
+For the three live metric tables, each batch upserts all changed window rows
+by natural key. For `anti_cheat_flags`, Delta keeps per-window history while
+Postgres keeps one row per player; the conflict update includes
+`WHERE EXCLUDED.window_start >= serving.anti_cheat_flags.window_start` so older
+windows never overwrite newer state.
+
+The Spark image installs `psycopg[binary]==3.3.10` for driver-side writes and
+copies the serving DDL into `/opt/app/scripts/`. `scripts/stream_gold.sh` runs
+with `SPARK_INCLUDE_KAFKA=0` and the PostgreSQL JDBC package.
+
+## Commands
+
+```bash
+make up-core                       # rebuild image if Dockerfile/app changed
+make topics
+make smoke-minio                   # creates bronze/silver/gold/checkpoints buckets
+make stream-gold                   # live all four Gold queries (10s trigger)
+make stream-gold ONCE=1            # bounded catch-up then exit
+make stream-gold TARGET=anti_cheat_flags ONCE=1
+make verify-gold                   # full Step 7 verification on Silver fixture
+```
+
+`stream-gold` supports overrides such as `TARGET`, `ONCE`, `WATERMARK_DELAY`,
+`TRIGGER_INTERVAL`, `STARTING_VERSION`, `WINDOW_DURATION`, `FEATURE_WINDOW`,
+`SNAPSHOT_INTERVAL_SECONDS`, and the anti-cheat threshold variables
+(`MIN_DAMAGE_EVENTS`, `AIM_ACCURACY_THRESHOLD`,
+`AIM_HEADSHOT_RATE_THRESHOLD`, `REACTION_TIME_THRESHOLD_MS`,
+`INFO_PRE_AIM_RATIO_THRESHOLD`, `MIN_REPORTS`). Equivalent command-line flags
+exist on `spark/streaming/run_gold.py`.
+
+Note: `gold` bucket creation is part of the existing `make smoke-minio` bucket
+setup; `verify_gold.py` also ensures the `gold` bucket exists before its run.
+`serve`/`topic` bucket/secret values come from `.env`, never committed.
+
+## Verification
+
+The reproducible fresh sequence is:
+
+```bash
+make nuke && make up-core && make topics
+make verify-silver
+make verify-dims
+make verify-gold
+```
+
+`make verify-gold` requires the deterministic Silver fixture
+(`generators/scenarios/verify_step5.yaml`) and dimensions loaded by
+`make verify-dims` (it does not reset the stack itself). It checks that Gold
+Delta tables, Gold checkpoints, and serving rows start empty, then:
+
+1. runs `stream_gold.sh` once for all four Gold targets;
+2. recomputes expected Gold aggregates from Silver using the shared
+   `spark/gold_metrics.py` transformations and compares Delta counts, schemas,
+   natural keys, duplicate/null keys, metric values (exact counts, float
+   tolerance), and absence of hidden truth columns;
+3. compares Postgres `serving.*` columns/counts/keys against Delta and checks
+   `serving.anti_cheat_flags` equals the latest Delta window per player;
+4. asserts every table is populated and at least one player is flagged;
+5. reruns `stream-gold ONCE=1` and verifies Delta counts/key checksums/full
+   row checksums, Postgres serving rows, checkpoints, and stream identities are
+   unchanged.
+
+Observed on the current local fixture:
+
+- `live_ccu_1m`: **178 rows**
+- `live_matchmaking_1m`: **73 rows**
+- `server_health_1m`: **173 rows**
+- `anti_cheat_flags`: **54 rows**, **24 flagged players**
+- Total: **478 Gold rows**; Delta and Postgres matched, and the rerun added no
+  rows or value changes.
+
+Unit tests live in `spark/tests/test_gold.py` and
+`generators/tests/test_verify_gold.py` (schemas/DDL consistency, thresholds and
+reason edge cases, Postgres upsert SQL, reconciliation comparison, verifier
+helpers).
+
+## Operational notes and deferred work
+
+- Gold is derived from Silver, so start Silver (and dimension sync when using
+  dimensions) before Gold. If the `gold` bucket is missing, create buckets with
+  `make smoke-minio`.
+- `make stream-gold` runs all selected queries in one Spark application; use
+  `TARGET=...` for a single table. Live mode uses a processing-time trigger
+  (default 10 seconds).
+- Not in Step 7: Grafana dashboards (Step 8), Airflow scheduling/compaction and
+  daily batch rebuilds/backfills (Step 9), anti-cheat precision/recall tuning
+  against `PlayerTruth` (Step 10), and Debezium CDC / Schema Registry /
+  hardening (Step 12).

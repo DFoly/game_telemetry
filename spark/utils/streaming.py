@@ -78,6 +78,7 @@ def start_foreach_batch_query(
     query_name: str,
     once: bool,
     trigger_interval: str,
+    output_mode: str | None = None,
 ) -> StreamingQuery:
     """Start a foreachBatch query with the standard checkpoint and trigger."""
 
@@ -86,6 +87,8 @@ def start_foreach_batch_query(
         .option("checkpointLocation", checkpoint_location)
         .queryName(query_name)
     )
+    if output_mode is not None:
+        writer = writer.outputMode(output_mode)
     if once:
         writer = writer.trigger(availableNow=True)
     else:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pyspark.sql.types import (
+    ArrayType,
     BinaryType,
     BooleanType,
     DateType,
@@ -49,6 +50,8 @@ def sql_type(data_type: object) -> str:
         return "BOOLEAN"
     if isinstance(data_type, BinaryType):
         return "BINARY"
+    if isinstance(data_type, ArrayType):
+        return f"ARRAY<{sql_type(data_type.elementType)}>"
     raise TypeError(f"unsupported Spark type for DDL: {data_type!r}")
 
 

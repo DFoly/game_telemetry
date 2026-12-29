@@ -546,6 +546,13 @@ Because Gold is derived, the event families map to specific metric tables:
   optionally enriched with `silver.reports` counts. Flagging uses z-scores /
   thresholds over rolling windows; hidden `PlayerTruth` is only joined in a
   separate offline evaluation, never in the production flag table.
+- **Step 7 live implementation:** `gold.live_ccu_1m`,
+  `gold.live_matchmaking_1m`, `gold.server_health_1m` and
+  `gold.anti_cheat_flags` are streamed from Silver Delta with `update` mode
+  and event-time watermarks, merged into Delta by natural key, and upserted
+  through `foreachBatch` into Postgres `serving.*`. Postgres mirrors the three
+  window tables and stores the latest anti-cheat window per player (`player_id`
+  primary key); see [gold-metrics.md](gold-metrics.md).
 - **Batch Gold rebuilds**: Airflow-triggered PySpark jobs rebuild daily/hourly
   Gold tables from Bronze/Silver — `gold.retention_cohorts` (first-login
   cohorts and D1/D7/D30 returns from sessions), `gold.monetization_daily`
