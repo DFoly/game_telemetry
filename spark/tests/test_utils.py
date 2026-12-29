@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
+from datetime import UTC, datetime
+
 import pytest
 from pyspark.sql.types import StringType, StructField, StructType
 
+from spark.utils.checksums import sorted_line_checksum
 from spark.utils.delta import DeltaTableSpec, transaction_app_id
+from spark.utils.schema import column_names, schema_ddl
 from spark.utils.session import DEFAULT_SPARK_CONFIG
 from spark.utils.streaming import stop_queries, wait_for_queries
+from spark.utils.time import parse_duration_seconds, parse_iso_utc
 
 
 def test_transaction_identity_varies_by_role_lineage_and_subject() -> None:
@@ -23,19 +29,54 @@ def test_transaction_identity_varies_by_role_lineage_and_subject() -> None:
 def test_table_spec_defaults_to_append_only_but_can_opt_out() -> None:
     schema = StructType([StructField("id", StringType())])
 
-    spec = DeltaTableSpec("path", "`id` STRING", schema)
+    spec = DeltaTableSpec("path", schema)
     assert spec.append_only
     assert spec.partition_columns == ()
-    assert not DeltaTableSpec(
-        "path", "`id` STRING", schema, append_only=False
-    ).append_only
+    assert spec.ddl == "`id` STRING"
+    assert not DeltaTableSpec("path", schema, append_only=False).append_only
     assert DeltaTableSpec(
         "path",
-        "`id` STRING, `dt` DATE",
         schema,
         append_only=False,
         partition_columns=("dt",),
     ).partition_columns == ("dt",)
+
+
+def test_schema_helpers_render_columns_and_ddl() -> None:
+    schema = StructType(
+        [
+            StructField("id", StringType(), nullable=False),
+            StructField("dt", StringType(), nullable=True),
+        ]
+    )
+
+    assert column_names(schema) == ("id", "dt")
+    assert schema_ddl(schema) == "`id` STRING,\n    `dt` STRING"
+
+
+def test_sorted_line_checksum_preserves_legacy_newline_modes() -> None:
+    values = ["b", "a"]
+    assert sorted_line_checksum(values) == hashlib.sha256(
+        b"a\nb"
+    ).hexdigest()
+    assert sorted_line_checksum(values, trailing_newline=True) == (
+        hashlib.sha256(b"a\nb\n").hexdigest()
+    )
+    assert sorted_line_checksum([]) == hashlib.sha256(b"").hexdigest()
+
+
+def test_time_helpers_parse_durations_and_aware_iso_timestamps() -> None:
+    assert parse_duration_seconds("2 hours") == 7200
+    assert parse_duration_seconds("30m") == 1800
+    assert parse_duration_seconds("0.5s") == 0
+    assert parse_iso_utc("2026-01-05T18:00:00Z") == datetime(
+        2026, 1, 5, 18, 0, tzinfo=UTC
+    )
+    assert parse_iso_utc("2026-01-05T19:00:00+01:00") == datetime(
+        2026, 1, 5, 18, 0, tzinfo=UTC
+    )
+    with pytest.raises(ValueError):
+        parse_iso_utc("2026-01-05T18:00:00")
 
 
 def test_default_session_configuration_enables_delta_in_utc() -> None:

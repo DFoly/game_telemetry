@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:
 
 from generators.config import ScenarioConfig, load_config  # noqa: E402
 from generators.dims import generate_dimensions  # noqa: E402
+from scripts.common import load_dotenv  # noqa: E402
 
 SCHEMA_PATH = ROOT / "scripts" / "postgres_dims_schema.sql"
 DEFAULT_CONFIG = ROOT / "generators" / "scenarios" / "demo.yaml"
@@ -132,17 +133,6 @@ def dimension_rows(config: ScenarioConfig) -> DimensionRows:
         game_modes=modes,
         servers=servers,
     )
-
-
-def _load_dotenv(path: Path = ROOT / ".env") -> None:
-    if not path.exists():
-        return
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
 
 
 def connection_settings() -> dict[str, Any]:
@@ -275,7 +265,7 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    _load_dotenv()
+    load_dotenv()
     args = _parse_args(argv)
     config_path = Path(args.config)
     config = load_config(config_path)

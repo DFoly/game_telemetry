@@ -7,13 +7,10 @@ from types import MappingProxyType
 
 from pyspark.sql.types import (
     BinaryType,
-    BooleanType,
     DateType,
-    DoubleType,
     IntegerType,
     LongType,
     StringType,
-    StructField,
     StructType,
     TimestampType,
 )
@@ -24,6 +21,7 @@ from spark.streaming.bronze_model import (
     DEFAULT_CHECKPOINT_ROOT,
     DLQ_KAFKA_TOPIC,
 )
+from spark.utils.schema import column_names, field, schema_ddl
 
 SILVER_TOPICS = BRONZE_TOPICS
 DEFAULT_BRONZE_ROOT = "s3a://bronze"
@@ -33,16 +31,12 @@ DEFAULT_WATERMARK_DELAY = "2 hours"
 SILVER_STREAM_ID_FILE = "_silver_stream_id"
 
 
-def _nullable(name: str, data_type: object) -> StructField:
-    return StructField(name, data_type, nullable=True)
-
-
 LINEAGE_FIELDS = [
-    StructField("source_topic", StringType(), nullable=False),
-    StructField("source_partition", IntegerType(), nullable=False),
-    StructField("source_offset", LongType(), nullable=False),
-    _nullable("kafka_timestamp", TimestampType()),
-    StructField("processed_at", TimestampType(), nullable=False),
+    field("source_topic", StringType()),
+    field("source_partition", IntegerType()),
+    field("source_offset", LongType()),
+    field("kafka_timestamp", TimestampType(), nullable=True),
+    field("processed_at", TimestampType()),
 ]
 
 
@@ -54,7 +48,7 @@ def _silver_schema(topic: str, *, include_lineage: bool) -> StructType:
     ]
     if include_lineage:
         fields.extend(LINEAGE_FIELDS)
-        fields.append(StructField("dt", DateType(), nullable=False))
+        fields.append(field("dt", DateType()))
     return StructType(fields)
 
 
@@ -75,80 +69,53 @@ SILVER_SCHEMAS = MappingProxyType(
 
 SILVER_TYPED_COLUMNS = MappingProxyType(
     {
-        topic: tuple(field.name for field in schema.fields)
+        topic: column_names(schema)
         for topic, schema in SILVER_TYPED_SCHEMAS.items()
     }
 )
 ENVELOPE_COLUMNS = tuple(field.name for field in ENVELOPE_FIELDS)
 PAYLOAD_COLUMNS = MappingProxyType(
     {
-        topic: tuple(field.name for field in schema.fields)
+        topic: column_names(schema)
         for topic, schema in PAYLOAD_SCHEMAS.items()
     }
 )
 SILVER_COLUMNS = MappingProxyType(
     {
-        topic: tuple(field.name for field in schema.fields)
+        topic: column_names(schema)
         for topic, schema in SILVER_SCHEMAS.items()
     }
 )
 
 QUARANTINE_SCHEMA = StructType(
     [
-        _nullable("value", BinaryType()),
-        _nullable("key", BinaryType()),
-        StructField("source_topic", StringType(), nullable=False),
-        StructField("source_partition", IntegerType(), nullable=False),
-        StructField("source_offset", LongType(), nullable=False),
-        _nullable("kafka_timestamp", TimestampType()),
-        _nullable("kafka_timestamp_type", IntegerType()),
-        _nullable("ingested_at", TimestampType()),
-        _nullable("event_id", StringType()),
-        _nullable("event_type", StringType()),
-        _nullable("schema_version", IntegerType()),
-        _nullable("event_time", TimestampType()),
-        _nullable("ingest_time", TimestampType()),
-        StructField("failed_stage", StringType(), nullable=False),
-        StructField("error_reason", StringType(), nullable=False),
-        _nullable("error_field", StringType()),
-        StructField("error_message", StringType(), nullable=False),
-        StructField("validator_version", StringType(), nullable=False),
-        StructField("failed_at", TimestampType(), nullable=False),
+        field("value", BinaryType(), nullable=True),
+        field("key", BinaryType(), nullable=True),
+        field("source_topic", StringType()),
+        field("source_partition", IntegerType()),
+        field("source_offset", LongType()),
+        field("kafka_timestamp", TimestampType(), nullable=True),
+        field("kafka_timestamp_type", IntegerType(), nullable=True),
+        field("ingested_at", TimestampType(), nullable=True),
+        field("event_id", StringType(), nullable=True),
+        field("event_type", StringType(), nullable=True),
+        field("schema_version", IntegerType(), nullable=True),
+        field("event_time", TimestampType(), nullable=True),
+        field("ingest_time", TimestampType(), nullable=True),
+        field("failed_stage", StringType()),
+        field("error_reason", StringType()),
+        field("error_field", StringType(), nullable=True),
+        field("error_message", StringType()),
+        field("validator_version", StringType()),
+        field("failed_at", TimestampType()),
     ]
 )
-QUARANTINE_COLUMNS = tuple(field.name for field in QUARANTINE_SCHEMA.fields)
-
-
-def _sql_type(data_type: object) -> str:
-    if isinstance(data_type, StringType):
-        return "STRING"
-    if isinstance(data_type, TimestampType):
-        return "TIMESTAMP"
-    if isinstance(data_type, DateType):
-        return "DATE"
-    if isinstance(data_type, IntegerType):
-        return "INT"
-    if isinstance(data_type, LongType):
-        return "BIGINT"
-    if isinstance(data_type, DoubleType):
-        return "DOUBLE"
-    if isinstance(data_type, BooleanType):
-        return "BOOLEAN"
-    if isinstance(data_type, BinaryType):
-        return "BINARY"
-    raise TypeError(f"unsupported Spark type for DDL: {data_type!r}")
-
-
-def _ddl(schema: StructType) -> str:
-    return ",\n    ".join(
-        f"`{field.name}` {_sql_type(field.dataType)}" for field in schema.fields
-    )
-
+QUARANTINE_COLUMNS = column_names(QUARANTINE_SCHEMA)
 
 SILVER_DDL = MappingProxyType(
-    {topic: _ddl(schema) for topic, schema in SILVER_SCHEMAS.items()}
+    {topic: schema_ddl(schema) for topic, schema in SILVER_SCHEMAS.items()}
 )
-QUARANTINE_DDL = _ddl(QUARANTINE_SCHEMA)
+QUARANTINE_DDL = schema_ddl(QUARANTINE_SCHEMA)
 
 
 @dataclass(frozen=True, slots=True)

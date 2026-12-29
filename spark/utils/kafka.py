@@ -8,6 +8,8 @@ from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.column import Column
 
+KAFKA_TIMESTAMP_FORMAT = "yyyy-MM-dd'T'HH:mm:ss.SSSXXX"
+
 
 def read_kafka_stream(
     spark: SparkSession,
@@ -40,6 +42,12 @@ def read_kafka_stream(
     return reader.load()
 
 
+def kafka_timestamp_column(column: Column) -> Column:
+    """Format a timestamp column for Kafka DLQ headers."""
+
+    return F.date_format(column, KAFKA_TIMESTAMP_FORMAT)
+
+
 def kafka_headers(fields: Mapping[str, Column]) -> Column:
     """Encode named string headers as the Kafka sink's header column."""
 
@@ -53,6 +61,18 @@ def kafka_headers(fields: Mapping[str, Column]) -> Column:
             )
             for name, value in fields.items()
         ]
+    )
+
+
+def kafka_dlq_records(
+    failures: DataFrame, headers: Mapping[str, Column]
+) -> DataFrame:
+    """Retain the original key/value bytes and encode DLQ metadata headers."""
+
+    return failures.select(
+        F.col("key"),
+        F.col("value"),
+        kafka_headers(headers).alias("headers"),
     )
 
 

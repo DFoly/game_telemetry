@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -18,7 +17,12 @@ from pyspark.sql import functions as F
 from pyspark.sql.types import StringType, StructField, StructType
 
 from generators.contracts import SERVER_METRICS_TOPIC
-from spark.schemas import ParseFailure, ParseSuccess, parse_record
+from spark.schemas import (
+    ParseFailure,
+    ParseSuccess,
+    normalize_raw,
+    parse_record,
+)
 from spark.streaming.silver_model import (
     DEFAULT_BRONZE_ROOT,
     DEFAULT_CHECKPOINT_ROOT,
@@ -28,10 +32,8 @@ from spark.streaming.silver_model import (
     ENVELOPE_COLUMNS,
     PAYLOAD_COLUMNS,
     QUARANTINE_COLUMNS,
-    QUARANTINE_DDL,
     QUARANTINE_SCHEMA,
     SILVER_COLUMNS,
-    SILVER_DDL,
     SILVER_SCHEMAS,
     SILVER_STREAM_ID_FILE,
     SILVER_TOPICS,
@@ -45,12 +47,20 @@ from spark.utils.checkpoints import load_or_create_stream_id
 from spark.utils.delta import (
     DeltaTableSpec,
     append_idempotent,
+    delta_identifier,
     ensure_delta_table,
+    read_delta,
     transaction_app_id,
 )
-from spark.utils.kafka import kafka_headers, write_kafka_records
+from spark.utils.fs import path_exists
+from spark.utils.kafka import (
+    kafka_dlq_records,
+    kafka_timestamp_column,
+    write_kafka_records,
+)
 from spark.utils.session import build_spark_session
 from spark.utils.streaming import stop_queries, wait_for_queries
+from spark.utils.time import parse_duration_seconds, parse_iso_utc
 
 ERROR_COLUMNS = (
     "error_stage",
@@ -58,7 +68,6 @@ ERROR_COLUMNS = (
     "error_field",
     "error_message",
 )
-_TIMESTAMP_FORMAT = "yyyy-MM-dd'T'HH:mm:ss.SSSXXX"
 
 
 class SilverStage(StrEnum):
@@ -81,51 +90,11 @@ class SilverReason(StrEnum):
     )
 
 
-_DURATION_PATTERN = re.compile(
-    r"^\s*(\d+(?:\.\d+)?)\s*"
-    r"(milliseconds?|ms|seconds?|s|minutes?|m|hours?|h|days?|d)?\s*$",
-    re.IGNORECASE,
-)
-_UNIT_SECONDS = {
-    "millisecond": 0.001,
-    "milliseconds": 0.001,
-    "ms": 0.001,
-    "second": 1.0,
-    "seconds": 1.0,
-    "s": 1.0,
-    "minute": 60.0,
-    "minutes": 60.0,
-    "m": 60.0,
-    "hour": 3600.0,
-    "hours": 3600.0,
-    "h": 3600.0,
-    "day": 86400.0,
-    "days": 86400.0,
-    "d": 86400.0,
-}
-
-
 @dataclass(frozen=True, slots=True)
 class TopicTarget:
     topic: str
     paths: SilverPaths
     quarantine_txn_app_id: str
-
-
-def parse_duration_seconds(value: str) -> int:
-    """Parse a human duration such as ``2 hours`` or ``30m`` into seconds."""
-
-    match = _DURATION_PATTERN.match(value)
-    if match is None:
-        raise ValueError(
-            f"invalid duration {value!r}; use for example '2 hours' or '30 minutes'"
-        )
-    amount = float(match.group(1))
-    unit = (match.group(2) or "seconds").lower()
-    seconds = int(round(amount * _UNIT_SECONDS[unit]))
-    if seconds < 0:
-        raise ValueError("duration must not be negative")
-    return seconds
 
 
 def _classification_schema(topic: str) -> StructType:
@@ -154,12 +123,9 @@ def _parse_timestamp_hint(value: object) -> datetime | None:
     if not isinstance(value, str):
         return None
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parse_iso_utc(value)
     except ValueError:
         return None
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        return None
-    return parsed.astimezone(UTC)
 
 
 def _extract_envelope_hints(raw: object) -> dict[str, Any]:
@@ -168,9 +134,8 @@ def _extract_envelope_hints(raw: object) -> dict[str, Any]:
     hints: dict[str, Any] = {}
     if raw is None:
         return hints
+    raw = normalize_raw(raw)  # type: ignore[arg-type]
     try:
-        if isinstance(raw, (bytearray, memoryview)):
-            raw = bytes(raw)
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8")
         if not isinstance(raw, str):
@@ -247,6 +212,7 @@ def classify_record(topic: str, raw: object) -> tuple[Any, ...]:
     }
     error: dict[str, Any] = {name: None for name in ERROR_COLUMNS}
 
+    raw = normalize_raw(raw)  # type: ignore[assignment]
     if raw is None:
         error = {
             "error_stage": SilverStage.PARSE.value,
@@ -255,9 +221,7 @@ def classify_record(topic: str, raw: object) -> tuple[Any, ...]:
             "error_message": "record is not valid JSON",
         }
     else:
-        if isinstance(raw, (bytearray, memoryview)):
-            raw = bytes(raw)
-        result = parse_record(topic, raw)  # type: ignore[arg-type]
+        result = parse_record(topic, raw)
         if isinstance(result, ParseFailure):
             hints = _extract_envelope_hints(raw)
             for name in (
@@ -468,7 +432,7 @@ def merge_silver(
     view = f"_silver_merge_{topic}_{batch_id}_{uuid.uuid4().hex}"
     session = rows.sparkSession
     rows.createOrReplaceTempView(view)
-    identifier = f"delta.`{path.replace('`', '``')}`"
+    identifier = delta_identifier(path)
     columns = SILVER_COLUMNS[topic]
     target_columns = ", ".join(f"`{name}`" for name in columns)
     source_columns = ", ".join(f"source.`{name}`" for name in columns)
@@ -490,29 +454,23 @@ def merge_silver(
 def quarantine_kafka_records(failures: DataFrame) -> DataFrame:
     """Build Kafka DLQ sink rows retaining original key/value bytes."""
 
-    headers = kafka_headers(
+    return kafka_dlq_records(
+        failures,
         {
             "source_layer": F.lit("silver"),
             "source_topic": F.col("source_topic"),
             "source_partition": F.col("source_partition"),
             "source_offset": F.col("source_offset"),
-            "source_timestamp": F.date_format(
-                F.col("kafka_timestamp"), _TIMESTAMP_FORMAT
+            "source_timestamp": kafka_timestamp_column(
+                F.col("kafka_timestamp")
             ),
             "failed_stage": F.col("failed_stage"),
             "error_reason": F.col("error_reason"),
             "error_field": F.col("error_field"),
             "error_message": F.col("error_message"),
             "validator_version": F.col("validator_version"),
-            "failed_at": F.date_format(
-                F.col("failed_at"), _TIMESTAMP_FORMAT
-            ),
-        }
-    )
-    return failures.select(
-        F.col("key"),
-        F.col("value"),
-        headers.alias("headers"),
+            "failed_at": kafka_timestamp_column(F.col("failed_at")),
+        },
     )
 
 
@@ -520,8 +478,7 @@ def _prior_max_event_time(
     spark: SparkSession, silver_path: str
 ) -> datetime | None:
     row = (
-        spark.read.format("delta")
-        .load(silver_path)
+        read_delta(spark, silver_path)
         .agg(F.max("event_time").alias("max_event_time"))
         .collect()[0]
     )
@@ -556,8 +513,7 @@ def process_batch(
         )
 
         existing_ids = (
-            spark.read.format("delta")
-            .load(target.paths.silver)
+            read_delta(spark, target.paths.silver)
             .select("event_id")
             .distinct()
         )
@@ -614,7 +570,6 @@ def ensure_tables(spark: SparkSession, targets: Sequence[TopicTarget]) -> None:
             spark,
             DeltaTableSpec(
                 target.paths.silver,
-                SILVER_DDL[target.topic],
                 SILVER_SCHEMAS[target.topic],
                 append_only=False,
                 partition_columns=("dt",),
@@ -624,21 +579,15 @@ def ensure_tables(spark: SparkSession, targets: Sequence[TopicTarget]) -> None:
             spark,
             DeltaTableSpec(
                 target.paths.dlq,
-                QUARANTINE_DDL,
                 QUARANTINE_SCHEMA,
             ),
         )
 
 
 def _checkpoint_has_offsets(spark: SparkSession, checkpoint_path: str) -> bool:
-    jvm = spark._jvm
-    offset_path = jvm.org.apache.hadoop.fs.Path(
-        f"{checkpoint_path.rstrip('/')}/offsets"
+    return path_exists(
+        spark, f"{checkpoint_path.rstrip('/')}/offsets"
     )
-    filesystem = offset_path.getFileSystem(
-        spark._jsc.hadoopConfiguration()
-    )
-    return bool(filesystem.exists(offset_path))
 
 
 def _start_query(

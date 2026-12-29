@@ -7,16 +7,23 @@ from dataclasses import dataclass
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql.types import StructType
 
+from spark.utils.schema import schema_ddl
+
 
 @dataclass(frozen=True, slots=True)
 class DeltaTableSpec:
     """The physical contract for a Delta table managed by a job."""
 
     path: str
-    ddl: str
     schema: StructType
     append_only: bool = True
     partition_columns: tuple[str, ...] = ()
+
+    @property
+    def ddl(self) -> str:
+        """Render the column DDL directly from the enforced schema."""
+
+        return schema_ddl(self.schema)
 
 
 def transaction_app_id(role: str, stream_id: str, subject: str) -> str:
@@ -25,8 +32,16 @@ def transaction_app_id(role: str, stream_id: str, subject: str) -> str:
     return f"{role}:{stream_id}:{subject}"
 
 
-def _delta_identifier(path: str) -> str:
+def delta_identifier(path: str) -> str:
+    """Quote a Delta path for use in Spark SQL statements."""
+
     return f"delta.`{path.replace('`', '``')}`"
+
+
+def read_delta(spark: SparkSession, path: str) -> DataFrame:
+    """Read a Delta table by path."""
+
+    return spark.read.format("delta").load(path)
 
 
 def ensure_delta_table(spark: SparkSession, table: DeltaTableSpec) -> None:
@@ -40,7 +55,7 @@ def ensure_delta_table(spark: SparkSession, table: DeltaTableSpec) -> None:
             f"{sorted(unknown_partitions)}"
         )
 
-    identifier = _delta_identifier(table.path)
+    identifier = delta_identifier(table.path)
     partition_clause = ""
     if table.partition_columns:
         names = ", ".join(f"`{name}`" for name in table.partition_columns)
@@ -55,7 +70,7 @@ def ensure_delta_table(spark: SparkSession, table: DeltaTableSpec) -> None:
             "SET TBLPROPERTIES ('delta.appendOnly' = 'true')"
         )
 
-    actual_schema = spark.read.format("delta").load(table.path).schema
+    actual_schema = read_delta(spark, table.path).schema
     expected = [(field.name, field.dataType) for field in table.schema]
     actual = [(field.name, field.dataType) for field in actual_schema]
     if actual != expected:

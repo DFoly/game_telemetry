@@ -10,18 +10,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from generators.contracts import (
-    GAMEPLAY_EVENT_CLASSES,
-    MATCH_EVENT_CLASSES,
-    PURCHASE_EVENT_CLASSES,
-    REPORT_EVENT_CLASSES,
-    SESSION_EVENT_CLASSES,
-    SERVER_METRICS_EVENT_CLASSES,
-    GAMEPLAY_TOPIC,
-    MATCH_TOPIC,
-    PURCHASES_TOPIC,
-    REPORTS_TOPIC,
-    SERVER_METRICS_TOPIC,
-    SESSION_TOPIC,
+    TOPIC_EVENT_CLASSES,
     EventEnvelope,
     parse_event,
 )
@@ -29,14 +18,7 @@ from generators.contracts import (
 SUPPORTED_SCHEMA_VERSION = 1
 PARSER_VERSION = "1"
 
-_EVENT_CLASSES = {
-    SESSION_TOPIC: SESSION_EVENT_CLASSES,
-    MATCH_TOPIC: MATCH_EVENT_CLASSES,
-    GAMEPLAY_TOPIC: GAMEPLAY_EVENT_CLASSES,
-    PURCHASES_TOPIC: PURCHASE_EVENT_CLASSES,
-    REPORTS_TOPIC: REPORT_EVENT_CLASSES,
-    SERVER_METRICS_TOPIC: SERVER_METRICS_EVENT_CLASSES,
-}
+_EVENT_CLASSES = TOPIC_EVENT_CLASSES
 
 
 class ParseReason(StrEnum):
@@ -69,6 +51,18 @@ class ParseFailure:
 
 
 ParseResult = ParseSuccess | ParseFailure
+
+
+def normalize_raw(
+    raw: bytes | bytearray | memoryview | str | None,
+) -> bytes | str | None:
+    """Normalise Kafka value containers before parsing."""
+
+    if isinstance(raw, memoryview):
+        return raw.tobytes()
+    if isinstance(raw, bytearray):
+        return bytes(raw)
+    return raw
 
 
 def parse_record(topic: str, raw: bytes | str) -> ParseResult:

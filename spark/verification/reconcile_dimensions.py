@@ -13,9 +13,7 @@ from pyspark.sql import functions as F
 from spark.dimensions_model import (
     DEFAULT_BRONZE_ROOT,
     DEFAULT_SILVER_ROOT,
-    DIMENSION_RAW_COLUMNS,
     DIMENSION_RAW_SCHEMAS,
-    DIMENSION_SILVER_COLUMNS,
     DIMENSION_SILVER_SCHEMAS,
     DIMENSION_TABLES,
     PRIMARY_KEYS,
@@ -23,6 +21,8 @@ from spark.dimensions_model import (
     dimension_paths,
     keys_checksum,
 )
+from spark.utils.fs import path_exists
+from spark.utils.schema import schema_matches
 from spark.utils.session import build_spark_session
 
 RESULT_MARKER = "DIM_RECONCILIATION_JSON="
@@ -40,13 +40,6 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Snapshot id expected to be the latest raw dimension snapshot.",
     )
     return parser.parse_args(argv)
-
-
-def _path_exists(spark: SparkSession, path: str) -> bool:
-    jvm = spark._jvm
-    hadoop_path = jvm.org.apache.hadoop.fs.Path(path)
-    filesystem = hadoop_path.getFileSystem(spark._jsc.hadoopConfiguration())
-    return bool(filesystem.exists(hadoop_path))
 
 
 def _key_checksum(rows: Sequence[tuple[str, ...]]) -> str:
@@ -104,25 +97,12 @@ def _dimension_report(
         distinct_current_keys = len(set(current_rows))
         duplicate_keys = len(current_rows) - distinct_current_keys
 
-        expected_schema = DIMENSION_SILVER_SCHEMAS[table]
         actual_schema = current.schema
-        schema_ok = [
-            (field.name, field.dataType.simpleString())
-            for field in actual_schema.fields
-        ] == [
-            (field.name, field.dataType.simpleString())
-            for field in expected_schema.fields
-        ] and tuple(DIMENSION_SILVER_COLUMNS[table]) == tuple(
-            field.name for field in actual_schema.fields
+        schema_ok = schema_matches(
+            actual_schema, DIMENSION_SILVER_SCHEMAS[table]
         )
-        raw_schema_ok = [
-            (field.name, field.dataType.simpleString())
-            for field in raw.schema.fields
-        ] == [
-            (field.name, field.dataType.simpleString())
-            for field in DIMENSION_RAW_SCHEMAS[table].fields
-        ] and tuple(DIMENSION_RAW_COLUMNS[table]) == tuple(
-            field.name for field in raw.schema.fields
+        raw_schema_ok = schema_matches(
+            raw.schema, DIMENSION_RAW_SCHEMAS[table]
         )
 
         report[table] = {
@@ -187,7 +167,7 @@ def _enrichment_checks(
 
     def present(table: str) -> DataFrame | None:
         path = f"{silver_root.rstrip('/')}/{table}"
-        if not _path_exists(spark, path):
+        if not path_exists(spark, path):
             return None
         # Cache each event fixture: the enrichment checks count and then join
         # the same table several times.

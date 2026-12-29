@@ -16,6 +16,14 @@ GAMEPLAY_TOPIC = "gameplay_events"
 PURCHASES_TOPIC = "purchases"
 REPORTS_TOPIC = "reports"
 SERVER_METRICS_TOPIC = "server_metrics"
+SOURCE_TOPICS: tuple[str, ...] = (
+    SESSION_TOPIC,
+    MATCH_TOPIC,
+    GAMEPLAY_TOPIC,
+    PURCHASES_TOPIC,
+    REPORTS_TOPIC,
+    SERVER_METRICS_TOPIC,
+)
 
 
 def stable_uuid(kind: str, *parts: object) -> str:
@@ -378,6 +386,15 @@ GAMEPLAY_EVENT_CLASSES: dict[
     "item_use": GameplayItemUseEvent,
 }
 
+TOPIC_EVENT_CLASSES: dict[str, dict[str, type[EventEnvelope[Any]]]] = {
+    SESSION_TOPIC: SESSION_EVENT_CLASSES,
+    MATCH_TOPIC: MATCH_EVENT_CLASSES,
+    GAMEPLAY_TOPIC: GAMEPLAY_EVENT_CLASSES,
+    PURCHASES_TOPIC: PURCHASE_EVENT_CLASSES,
+    REPORTS_TOPIC: REPORT_EVENT_CLASSES,
+    SERVER_METRICS_TOPIC: SERVER_METRICS_EVENT_CLASSES,
+}
+
 
 def serialize_event(event: EventEnvelope[Any]) -> bytes:
     """Serialise a validated event into the canonical JSON wire format."""
@@ -437,19 +454,10 @@ def parse_report_event(raw: bytes | str) -> ReportEvent:
 def parse_event(topic: str, raw: bytes | str) -> EventEnvelope[Any]:
     """Validate raw JSON for a known topic."""
 
-    if topic == SESSION_TOPIC:
-        return parse_session_event(raw)
-    if topic == MATCH_TOPIC:
-        return parse_match_event(raw)
-    if topic == GAMEPLAY_TOPIC:
-        return parse_gameplay_event(raw)
-    if topic == PURCHASES_TOPIC:
-        return parse_purchase_event(raw)
-    if topic == REPORTS_TOPIC:
-        return parse_report_event(raw)
-    if topic == SERVER_METRICS_TOPIC:
-        return parse_server_metrics_event(raw)
-    raise ValueError(f"unknown topic: {topic!r}")
+    classes = TOPIC_EVENT_CLASSES.get(topic)
+    if classes is None:
+        raise ValueError(f"unknown topic: {topic!r}")
+    return _parse_event_with(raw, classes, topic)
 
 
 def event_key(topic: str, event: EventEnvelope[Any]) -> str:
