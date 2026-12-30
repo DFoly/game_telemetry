@@ -1,9 +1,10 @@
 # Streaming Gold Metrics and Postgres Serving
 
-Status: **Implemented (Step 7, 2026-12-29)**
+Status: **Implemented (Steps 7–8, 2026-12-30)**
 
-Step 7 turns the typed, deduplicated Silver Delta tables into four live Gold
-products and mirrors them into Postgres serving tables for Step 8 dashboards.
+Steps 7–8 turn the typed, deduplicated Silver Delta tables into five live Gold
+products and mirror them into Postgres serving tables for the Grafana dashboard
+(see [serving-dashboard.md](serving-dashboard.md)).
 
 ```text
 s3a://silver/session_events  ──► gold.live_ccu_1m        ──┐
@@ -11,6 +12,7 @@ s3a://silver/match_events   ──► gold.live_matchmaking_1m ─┤
 s3a://silver/server_metrics ──► gold.server_health_1m    ─┤
 s3a://silver/gameplay_events ─┐                            │
 s3a://silver/reports         ─┴► gold.anti_cheat_flags   ─┤
+s3a://silver/purchases       ──► gold.live_revenue_1m    ─┤
 s3a://silver/dim_*           ──► current-snapshot joins   ─┤
                                                              ▼
                               Delta s3a://gold/*  +  Postgres serving.*
@@ -30,7 +32,7 @@ tables. Step 10 evaluates the flags against hidden truth offline.
   query checkpoint and a stable `_gold_stream_id` identity file.
 - **Watermark:** default `2 hours`, matching the Silver lateness allowance
   (`--watermark-delay` overrides).
-- **Windows:** one-minute tumbling event-time windows for the three live metric
+- **Windows:** one-minute tumbling event-time windows for the live metric
   tables (`--window-duration`), and one-hour tumbling windows for anti-cheat
   features (`--feature-window`).
 - **Idempotent writes:** every batch has natural keys. Each micro-batch merges
@@ -159,6 +161,29 @@ in Step 10):
 - reason codes in order: `aim:accuracy`, `aim:headshot`, `aim:reaction`,
   `info:pre_aim`, `info:reaction`, `reported`.
 
+### `gold.live_revenue_1m`
+
+Source: `silver.purchases` (`purchase` and `refund` events), grouped by
+one-minute window, `region`, `platform`, and `currency`. No dimension
+enrichment is required.
+
+| Column | Type | Definition |
+| --- | --- | --- |
+| `window_start`, `window_end` | `TIMESTAMP` | 1-minute event-time window |
+| `region`, `platform`, `currency` | `STRING` | event dimensions |
+| `purchase_count` | `BIGINT` | `purchase` event count |
+| `refund_count` | `BIGINT` | `refund` event count |
+| `gross_revenue_cents` | `BIGINT` | sum of `amount_cents` on `purchase` events (0 if none) |
+| `refund_amount_cents` | `BIGINT` | sum of `amount_cents` on `refund` events (0 if none) |
+| `net_revenue_cents` | `BIGINT` | `gross_revenue_cents - refund_amount_cents` |
+| `updated_at` | `TIMESTAMP` | Gold write timestamp |
+
+Primary key: `(window_start, region, platform, currency)`.
+
+Amounts stay in integer minor units (cents) and are never summed across
+currencies. Refunds are separate events in their own window, so
+`net_revenue_cents` can be negative when a minute has refunds but no purchases.
+
 ## Postgres serving schema
 
 The existing `game` database gains a `serving` schema (separate from `dims`)
@@ -172,8 +197,9 @@ DDL at startup, so an existing volume is upgraded safely.
 | `serving.live_matchmaking_1m` | `(window_start, region, game_id, mode)` | mirrors `gold.live_matchmaking_1m` |
 | `serving.server_health_1m` | `(window_start, server_id)` | mirrors `gold.server_health_1m` |
 | `serving.anti_cheat_flags` | `player_id` | latest window per player |
+| `serving.live_revenue_1m` | `(window_start, region, platform, currency)` | mirrors `gold.live_revenue_1m` |
 
-For the three live metric tables, each batch upserts all changed window rows
+For the four live metric tables, each batch upserts all changed window rows
 by natural key. For `anti_cheat_flags`, Delta keeps per-window history while
 Postgres keeps one row per player; the conflict update includes
 `WHERE EXCLUDED.window_start >= serving.anti_cheat_flags.window_start` so older
@@ -189,10 +215,11 @@ with `SPARK_INCLUDE_KAFKA=0` and the PostgreSQL JDBC package.
 make up-core                       # rebuild image if Dockerfile/app changed
 make topics
 make smoke-minio                   # creates bronze/silver/gold/checkpoints buckets
-make stream-gold                   # live all four Gold queries (10s trigger)
+make stream-gold                   # live all five Gold queries (10s trigger)
 make stream-gold ONCE=1            # bounded catch-up then exit
 make stream-gold TARGET=anti_cheat_flags ONCE=1
-make verify-gold                   # full Step 7 verification on Silver fixture
+make verify-gold                   # full Gold verification on Silver fixture
+make smoke-grafana                 # Grafana health, datasource and dashboard
 ```
 
 `stream-gold` supports overrides such as `TARGET`, `ONCE`, `WATERMARK_DELAY`,
@@ -223,7 +250,7 @@ make verify-gold
 `make verify-dims` (it does not reset the stack itself). It checks that Gold
 Delta tables, Gold checkpoints, and serving rows start empty, then:
 
-1. runs `stream_gold.sh` once for all four Gold targets;
+1. runs `stream_gold.sh` once for all five Gold targets;
 2. recomputes expected Gold aggregates from Silver using the shared
    `spark/gold_metrics.py` transformations and compares Delta counts, schemas,
    natural keys, duplicate/null keys, metric values (exact counts, float
@@ -235,19 +262,22 @@ Delta tables, Gold checkpoints, and serving rows start empty, then:
    row checksums, Postgres serving rows, checkpoints, and stream identities are
    unchanged.
 
-Observed on the current local fixture:
+Observed on the current local fixture (the four Step 7 tables were verified by
+`make verify-gold`; Step 8 added the fifth table and reconciled all five
+against Delta and Postgres):
 
 - `live_ccu_1m`: **178 rows**
 - `live_matchmaking_1m`: **73 rows**
 - `server_health_1m`: **173 rows**
 - `anti_cheat_flags`: **54 rows**, **24 flagged players**
-- Total: **478 Gold rows**; Delta and Postgres matched, and the rerun added no
-  rows or value changes.
+- `live_revenue_1m`: **51 rows** (44 purchases, 23 refunds, net 27,641 cents)
+- Total: **529 Gold rows**; Delta and Postgres matched for all five tables.
 
-Unit tests live in `spark/tests/test_gold.py` and
-`generators/tests/test_verify_gold.py` (schemas/DDL consistency, thresholds and
-reason edge cases, Postgres upsert SQL, reconciliation comparison, verifier
-helpers).
+Unit tests live in `spark/tests/test_gold.py`,
+`generators/tests/test_verify_gold.py`, and
+`generators/tests/test_grafana_serving.py` (schemas/DDL consistency, thresholds
+and reason edge cases, Postgres upsert SQL, reconciliation comparison, verifier
+helpers, and Grafana provisioning/dashboard validation).
 
 ## Operational notes and deferred work
 
@@ -257,7 +287,8 @@ helpers).
 - `make stream-gold` runs all selected queries in one Spark application; use
   `TARGET=...` for a single table. Live mode uses a processing-time trigger
   (default 10 seconds).
-- Not in Step 7: Grafana dashboards (Step 8), Airflow scheduling/compaction and
-  daily batch rebuilds/backfills (Step 9), anti-cheat precision/recall tuning
-  against `PlayerTruth` (Step 10), and Debezium CDC / Schema Registry /
-  hardening (Step 12).
+- Grafana provisioning and the live dashboard are implemented in Step 8; see
+  [serving-dashboard.md](serving-dashboard.md). Deferred: Airflow
+  scheduling/compaction and daily batch rebuilds/backfills (Step 9),
+  anti-cheat precision/recall tuning against `PlayerTruth` (Step 10), and
+  Debezium CDC / Schema Registry / hardening (Step 12).

@@ -24,10 +24,11 @@ monetisation reporting, and detection of aim/information cheating.
 
 Status note: the generator, validators, file backfill and Kafka replay tooling
 are implemented. Bronze ingestion (including per-topic DLQ tables and Kafka
-`dlq` publishing) is implemented in Step 3, and the typed, deduplicated,
-partitioned Silver layer with watermark quarantine is implemented in Step 5.
-The Gold tables described in section 5 remain the target contract for later
-steps.
+`dlq` publishing) is implemented in Step 3, the typed, deduplicated,
+partitioned Silver layer with watermark quarantine is implemented in Step 5,
+and live Gold streaming with Postgres serving and the Grafana dashboard is
+implemented in Steps 7–8. Batch Gold tables described in section 5 remain the
+target contract for Step 9.
 
 ### Design principles
 
@@ -465,7 +466,7 @@ Kafka (six event topics) ──► Spark Structured Streaming
                                       ├─ Silver Delta (typed, partitioned by dt, one row per event_id)
                                       └─ Gold Delta (1-min live metrics)
 Airflow ──► PySpark batch ──► Gold rebuilds from Bronze/Silver (retention, revenue, reconciliation)
-Gold ──► Postgres serving store ──► Grafana (planned)
+Gold ──► Postgres serving store ──► Grafana dashboard
 ```
 
 ### 5.1 Ingestion rules
@@ -522,7 +523,7 @@ Gold ──► Postgres serving store ──► Grafana (planned)
 | `queue_joined`, `match_found`, `match_started`, `match_ended` | `match_events` | `bronze.match_events` | `silver.match_events` | `gold.live_matchmaking_1m` (queue p50/p95, matches in progress, starts/ends by region/mode); `gold.matchmaking_quality_daily` |
 | `damage`, `kill`, `death`, `score`, `item_use` | `gameplay_events` | `bronze.gameplay_events` | `silver.gameplay_events` | `gold.anti_cheat_flags` (rolling per-player accuracy, headshot, reaction, pre-aim, kill/death stats); `gold.cheater_features_daily`; `gold.combat_balance_daily` |
 | `snapshot` | `server_metrics` | `bronze.server_metrics` | `silver.server_metrics` | `gold.server_health_1m` (ping p95, tick rate, packet loss, CPU, occupancy, degraded); `gold.server_incident_daily` |
-| `purchase`, `refund` | `purchases` | `bronze.purchases` | `silver.purchases` | `gold.monetization_daily` (revenue, net revenue after refunds, ARPDAU/ARPPU, conversion, SKU/region mix) |
+| `purchase`, `refund` | `purchases` | `bronze.purchases` | `silver.purchases` | `gold.live_revenue_1m` (1-min gross/refund/net revenue by region/platform/currency); `gold.monetization_daily` (daily revenue, ARPDAU/ARPPU, conversion, SKU/region mix) |
 | `player_report` | `reports` | `bronze.reports` | `silver.reports` | `gold.anti_cheat_flags` (report-rate/corroboration signal); `gold.moderation_reports_daily` |
 | Invalid / malformed / schema-changed records | `dlq` | per-topic Bronze DLQ `s3a://bronze/_dlq/<topic>` | per-topic quarantine `s3a://silver/_dlq/<topic>` for parse, Silver validation, or late failures | Kafka `dlq` retains original bytes plus source/failure headers; a logical shared dead-letter dataset can be materialized over `s3a://silver/_dlq/*` |
 | Dimensions (`players`, `devices`, `servers`, `modes`) | Postgres `game.dims` (static Step 6; Debezium CDC planned) | `s3a://bronze/dim_*` append-only JDBC snapshots | typed current-state `s3a://silver/dim_*` tables | `gold.player_profile_scd2`; dimension joins for gold metrics; hidden `PlayerTruth` kept out of production |
@@ -546,13 +547,19 @@ Because Gold is derived, the event families map to specific metric tables:
   optionally enriched with `silver.reports` counts. Flagging uses z-scores /
   thresholds over rolling windows; hidden `PlayerTruth` is only joined in a
   separate offline evaluation, never in the production flag table.
-- **Step 7 live implementation:** `gold.live_ccu_1m`,
-  `gold.live_matchmaking_1m`, `gold.server_health_1m` and
-  `gold.anti_cheat_flags` are streamed from Silver Delta with `update` mode
-  and event-time watermarks, merged into Delta by natural key, and upserted
-  through `foreachBatch` into Postgres `serving.*`. Postgres mirrors the three
-  window tables and stores the latest anti-cheat window per player (`player_id`
-  primary key); see [gold-metrics.md](gold-metrics.md).
+- **`gold.live_revenue_1m`**: 1-minute windows from `silver.purchases`
+  grouped by region, platform, and currency, with purchase/refund counts,
+  gross revenue, refund amount, and net revenue in integer cents. Currencies
+  are never mixed and refunds are separate events in their own window.
+- **Step 7–8 live implementation:** `gold.live_ccu_1m`,
+  `gold.live_matchmaking_1m`, `gold.server_health_1m`,
+  `gold.anti_cheat_flags`, and `gold.live_revenue_1m` are streamed from Silver
+  Delta with `update` mode and event-time watermarks, merged into Delta by
+  natural key, and upserted through `foreachBatch` into Postgres `serving.*`.
+  Postgres mirrors the four window tables and stores the latest anti-cheat
+  window per player (`player_id` primary key); see
+  [gold-metrics.md](gold-metrics.md) and
+  [serving-dashboard.md](serving-dashboard.md).
 - **Batch Gold rebuilds**: Airflow-triggered PySpark jobs rebuild daily/hourly
   Gold tables from Bronze/Silver — `gold.retention_cohorts` (first-login
   cohorts and D1/D7/D30 returns from sessions), `gold.monetization_daily`

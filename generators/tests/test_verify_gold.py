@@ -10,6 +10,7 @@ from spark.gold_reconciliation import gold_key_checksum
 from spark.streaming.gold_model import (
     ANTI_CHEAT_TABLE,
     GOLD_COLUMNS,
+    GOLD_TABLES,
     LIVE_CCU_TABLE,
     LIVE_MATCHMAKING_TABLE,
     SERVER_HEALTH_TABLE,
@@ -64,12 +65,7 @@ def _reconciliation_result() -> dict[str, Any]:
         "updated_at": BASE_TIME + timedelta(minutes=5),
     }
     tables: dict[str, Any] = {}
-    for table in (
-        LIVE_CCU_TABLE,
-        LIVE_MATCHMAKING_TABLE,
-        SERVER_HEALTH_TABLE,
-        ANTI_CHEAT_TABLE,
-    ):
+    for table in GOLD_TABLES:
         if table == ANTI_CHEAT_TABLE:
             rows = [anti_cheat_row]
         elif table == LIVE_CCU_TABLE:
@@ -86,8 +82,10 @@ def _reconciliation_result() -> dict[str, Any]:
                     game_id="arena",
                     mode="casual_5v5",
                 )
-            else:
+            elif table == SERVER_HEALTH_TABLE:
                 row.update(server_id="server-1")
+            else:
+                row.update(region="smoke", platform="pc", currency="USD")
             rows = [row]
         checksum = gold_key_checksum(table, rows)
         tables[table] = {
@@ -129,40 +127,12 @@ def _reconciliation_result() -> dict[str, Any]:
 def _serving_state_once() -> dict[str, dict[str, Any]]:
     ccu = _ccu_row()
     state: dict[str, dict[str, Any]] = {}
-    for table in (
-        LIVE_CCU_TABLE,
-        LIVE_MATCHMAKING_TABLE,
-        SERVER_HEALTH_TABLE,
-    ):
+    for table in GOLD_TABLES:
         if table == LIVE_CCU_TABLE:
             row = ccu
-        elif table == LIVE_MATCHMAKING_TABLE:
+        elif table == ANTI_CHEAT_TABLE:
             row = {
                 **_empty_row(table),
-                "window_start": BASE_TIME,
-                "window_end": BASE_TIME + timedelta(minutes=1),
-                "region": "smoke",
-                "game_id": "arena",
-                "mode": "casual_5v5",
-                "updated_at": BASE_TIME,
-            }
-        else:
-            row = {
-                **_empty_row(table),
-                "window_start": BASE_TIME,
-                "window_end": BASE_TIME + timedelta(minutes=1),
-                "server_id": "server-1",
-                "updated_at": BASE_TIME,
-            }
-        state[table] = {
-            "columns": list(GOLD_COLUMNS[table]),
-            "rows": [row],
-        }
-    state[ANTI_CHEAT_TABLE] = {
-        "columns": list(GOLD_COLUMNS[ANTI_CHEAT_TABLE]),
-        "rows": [
-            {
-                **_empty_row(ANTI_CHEAT_TABLE),
                 "window_start": BASE_TIME,
                 "window_end": BASE_TIME + timedelta(hours=1),
                 "player_id": "player-1",
@@ -179,8 +149,27 @@ def _serving_state_once() -> dict[str, dict[str, Any]]:
                 "mean_reaction_ms": None,
                 "updated_at": BASE_TIME,
             }
-        ],
-    }
+        else:
+            row = {
+                **_empty_row(table),
+                "window_start": BASE_TIME,
+                "window_end": BASE_TIME + timedelta(minutes=1),
+                "updated_at": BASE_TIME,
+            }
+            if table == LIVE_MATCHMAKING_TABLE:
+                row.update(
+                    region="smoke",
+                    game_id="arena",
+                    mode="casual_5v5",
+                )
+            elif table == SERVER_HEALTH_TABLE:
+                row.update(server_id="server-1")
+            else:
+                row.update(region="smoke", platform="pc", currency="USD")
+        state[table] = {
+            "columns": list(GOLD_COLUMNS[table]),
+            "rows": [row],
+        }
     return state
 
 
@@ -263,12 +252,7 @@ def test_compare_rerun_state_and_fingerprint() -> None:
 def test_serving_empty_issues_allows_absent_tables_and_flags_rows() -> None:
     state = {
         table: {"columns": [], "rows": []}
-        for table in (
-            LIVE_CCU_TABLE,
-            LIVE_MATCHMAKING_TABLE,
-            SERVER_HEALTH_TABLE,
-            ANTI_CHEAT_TABLE,
-        )
+        for table in GOLD_TABLES
     }
     assert verify.serving_empty_issues(state) == []
     state[LIVE_CCU_TABLE]["rows"] = [{"window_start": BASE_TIME}]

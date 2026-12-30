@@ -35,7 +35,7 @@ flowchart LR
         direction TB
         BRONZE["Bronze Layer<br/>raw Delta tables per event family<br/>event_id · event_time · ingest_time · schema_version"]
         SILVER["Silver Layer<br/>dedup by event_id · watermarks and late events<br/>schema validation · simple transforms · DLQ routing"]
-        GOLD["Gold Layer<br/>1-min live metrics: CCU · queue-time p95<br/>server health · anti-cheat flags"]
+        GOLD["Gold Layer<br/>1-min live metrics: CCU · queue-time p95<br/>server health · live revenue · anti-cheat flags"]
         BRONZE --> SILVER --> GOLD
     end
 
@@ -68,8 +68,8 @@ Notes:
   buckets; all lake tables are Delta.
 - **Streaming path:** Generator → Kafka → Spark Structured Streaming writes
   Bronze, then Silver, then live Gold (`live_ccu_1m`, `live_matchmaking_1m`,
-  `server_health_1m`, `anti_cheat_flags`), with watermarks for late
-  console/mobile events and a dead-letter topic for malformed rows.
+  `server_health_1m`, `anti_cheat_flags`, `live_revenue_1m`), with watermarks
+  for late console/mobile events and a dead-letter topic for malformed rows.
 - **Batch path:** Airflow triggers PySpark batch jobs that rebuild hourly/daily
   Gold tables from Bronze/Silver and reconcile them against streaming estimates.
 - **Dimensions:** Postgres `game.dims` holds players, devices, game modes and
@@ -78,8 +78,9 @@ Notes:
   for a later step.
 - **Serving:** Gold `foreachBatch` writes upsert into a Postgres `serving`
   schema (`serving.live_ccu_1m`, `serving.live_matchmaking_1m`,
-  `serving.server_health_1m`, and latest-per-player `serving.anti_cheat_flags`),
-  which backs Grafana.
+  `serving.server_health_1m`, latest-per-player `serving.anti_cheat_flags`,
+  and `serving.live_revenue_1m`), which backs the provisioned Grafana dashboard
+  in `compose/core.yml`.
 - **Observability:** Prometheus feeds Grafana with Kafka lag, Spark batch time
   and Airflow SLA metrics.
 
@@ -90,11 +91,11 @@ Notes:
 | Generator | Emits session events; match/gameplay/etc. later | Built (v0) |
 | Kafka (KRaft) | Event bus, one broker for now | Built |
 | MinIO + Delta Lake | Lakehouse storage, checkpoint location | Built (smoke test) |
-| Spark (streaming) | Kafka → Bronze raw Delta + DLQ; Bronze → typed deduplicated Silver Delta + watermark quarantine; Silver → live Gold metrics + anti-cheat flags | Implemented (Steps 3–5, 7) |
+| Spark (streaming) | Kafka → Bronze raw Delta + DLQ; Bronze → typed deduplicated Silver Delta + watermark quarantine; Silver → live Gold metrics, revenue, and anti-cheat flags | Implemented (Steps 3–5, 7–8) |
 | Spark (batch) | Dimension snapshot sync plus Airflow batch smoke job | Dimension sync implemented (Step 6) |
 | Airflow | Orchestration, smoke DAG | Scaffolded |
-| Postgres | Dimension source (`game.dims`); live serving store (`serving.*`) | Running; deterministic dimensions (Step 6) and Gold serving upserts implemented (Step 7) |
-| Grafana | Live ops dashboard | Planned |
+| Postgres | Dimension source (`game.dims`); live serving store (`serving.*`) | Running; deterministic dimensions (Step 6) and live Gold serving upserts implemented (Steps 7–8) |
+| Grafana | Live ops dashboard | Implemented in `compose/core.yml` with provisioned Postgres datasource and dashboard (Step 8) |
 | Prometheus | Kafka lag, Spark, Airflow metrics | Planned |
 | Debezium CDC | Postgres dimensions → Kafka | Planned |
 | Schema Registry | Avro/Protobuf contracts and evolution | Planned |
@@ -108,5 +109,5 @@ Notes:
 | PySpark box | Spark Structured Streaming + Airflow-triggered PySpark batch |
 | Bronze Layer | Raw Delta tables per event family |
 | Silver Layer | Dedup, schema checks, late events, watermarks, simple transforms |
-| Gold Layer | 1-min CCU, queue-time p95, server health, anti-cheat flags; daily/hours batch rebuilds |
-| Real Time Dashboard | Grafana on Postgres, with Prometheus metrics |
+| Gold Layer | 1-min CCU, queue-time p95, server health, live revenue, anti-cheat flags; daily/hourly batch rebuilds |
+| Real Time Dashboard | Provisioned Grafana dashboard on Postgres; Prometheus metrics planned for Step 11 |

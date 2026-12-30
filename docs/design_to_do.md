@@ -1,6 +1,6 @@
 # Next Steps: Game Telemetry Platform
 
-Build the ingestion path in this order: topics, schemas, bronze, silver, gold, then batch, serving and hardening. Each step lists a done-when check. Steps 0–7 are **COMPLETED**; Step 8 is next.
+Build the ingestion path in this order: topics, schemas, bronze, silver, gold, then batch, serving and hardening. Each step lists a done-when check. Steps 0–8 are **COMPLETED**; Step 9 is next.
 
 ## Step 0: Lock in the generator — COMPLETED
 
@@ -182,15 +182,32 @@ upserts). `make stream-gold` / `make verify-gold`; see
   73 matchmaking, 173 server-health and 54 anti-cheat rows (24 flagged players)
   matched Delta, batch recomputation and Postgres; rerun changed no rows or
   stream identities.
-- Not yet included: Grafana dashboards (Step 8), Airflow scheduling/compaction
-  and batch rebuilds (Step 9), anti-cheat precision/recall evaluation (Step 10),
-  and Debezium CDC (Step 12).
+- Deferred to later steps: Airflow scheduling/compaction and batch rebuilds
+  (Step 9), anti-cheat precision/recall evaluation (Step 10), and Debezium CDC
+  (Step 12). Step 8 adds the fifth Gold target `live_revenue_1m` and the
+  Grafana dashboard.
 
-## Step 8: Serving and dashboards
+## Step 8: Serving and dashboards — COMPLETED
 
 1. Add Grafana to compose, with Postgres as the data source.
 2. Build panels for CCU by region, queue p95, server health, revenue, and flagged players.
 3. Run the generator at `--speed 1` with `--start now` so the dashboard moves.
+
+Status: COMPLETED (2026-12-30). Grafana is served from `compose/core.yml` on
+port 3000 with env-based admin credentials, a provisioned Postgres datasource
+(`game-postgres`), and a provisioned 13-panel dashboard
+(`grafana/dashboards/game_telemetry.json`) covering CCU, matchmaking, server
+health, flagged players, and revenue. Added the fifth Gold/serving target
+`live_revenue_1m` from Silver `purchases`, grouped by
+`(window_start, region, platform, currency)` with cents columns for purchases,
+refunds, gross revenue, refund amount, and net revenue. `make smoke-grafana`
+verifies health, datasource connectivity, and dashboard provisioning;
+`make verify-gold` and reconciliation now cover all five tables. See
+[serving-dashboard.md](serving-dashboard.md) and
+[gold-metrics.md](gold-metrics.md). Deviations from the original checklist:
+Grafana lives in `core.yml` rather than a separate compose file, and revenue is
+a live one-minute table from Silver purchases rather than waiting for Step 9
+batch aggregation.
 
 ## Step 9: Airflow batch
 
@@ -219,6 +236,6 @@ Fill in `observability.yml` with Prometheus and Grafana. Track Kafka consumer la
 | Milestone | Steps | Outcome | Status |
 | --- | --- | --- | --- |
 | A | 1 to 4 | Recoverable bronze layer | COMPLETED |
-| B | 5 to 8 | End-to-end live dashboard | IN PROGRESS (Steps 5–7 completed; Step 8 pending) |
+| B | 5 to 8 | End-to-end live dashboard | COMPLETED |
 | C | 9 to 10 | Batch and an evaluated anti-cheat rules engine | PENDING |
 | D | 11 to 12 | Production-style story | PENDING |

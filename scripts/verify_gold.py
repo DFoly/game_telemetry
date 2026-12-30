@@ -4,7 +4,7 @@
 The verifier expects the Step 5 Silver fixture and Step 6 dimensions to be
 already loaded (``make verify-silver`` then ``make verify-dims``). It checks
 that Gold Delta tables, checkpoints and serving rows are in a clean starting
-state, runs all four Gold streams once, reconciles Delta against batch
+state, runs all five Gold streams once, reconciles Delta against batch
 aggregates recomputed from Silver, compares Postgres serving tables against
 Delta, then reruns the stream to prove idempotency.
 """
@@ -69,6 +69,7 @@ UPSTREAM_PREFIXES = (
     "match_events/",
     "gameplay_events/",
     "server_metrics/",
+    "purchases/",
     "reports/",
     "dim_players/",
     "dim_servers/",
@@ -505,8 +506,8 @@ def run(args: argparse.Namespace) -> None:
         "identities stayed stable"
     )
     _log(
-        f"PASS: Step 7 Gold verified {total} rows across Delta and Postgres "
-        "serving (4 live tables, latest anti-cheat flags per player)"
+        f"PASS: Step 7/8 Gold verified {total} rows across Delta and Postgres "
+        "serving (5 live tables, latest anti-cheat flags per player)"
     )
 
 

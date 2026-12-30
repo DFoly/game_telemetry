@@ -26,7 +26,7 @@ from spark.gold_reconciliation import (
     latest_anti_cheat_rows,
     wire_row,
 )
-from spark.streaming.gold import _parse_args
+from spark.streaming.gold import _TARGET_SPECS, _parse_args
 from spark.streaming.gold_model import (
     ANTI_CHEAT_LATEST_CONDITION,
     ANTI_CHEAT_TABLE,
@@ -37,6 +37,7 @@ from spark.streaming.gold_model import (
     GOLD_TABLES,
     LIVE_CCU_TABLE,
     LIVE_MATCHMAKING_TABLE,
+    LIVE_REVENUE_TABLE,
     SERVING_CONFLICT_CONDITIONS,
     SERVING_PRIMARY_KEYS,
     SERVER_HEALTH_TABLE,
@@ -99,6 +100,7 @@ def test_gold_paths_schemas_and_primary_keys_are_consistent() -> None:
         LIVE_MATCHMAKING_TABLE,
         SERVER_HEALTH_TABLE,
         ANTI_CHEAT_TABLE,
+        LIVE_REVENUE_TABLE,
     )
     paths = [gold_paths(table) for table in GOLD_TABLES]
     locations = [location for path in paths for location in (path.gold, path.checkpoint)]
@@ -151,6 +153,43 @@ def test_gold_schemas_exclude_hidden_truth_fields() -> None:
     assert isinstance(
         GOLD_SCHEMAS[ANTI_CHEAT_TABLE]["flag_reasons"].dataType, ArrayType
     )
+    assert GOLD_COLUMNS[LIVE_REVENUE_TABLE] == (
+        "window_start",
+        "window_end",
+        "region",
+        "platform",
+        "currency",
+        "purchase_count",
+        "refund_count",
+        "gross_revenue_cents",
+        "refund_amount_cents",
+        "net_revenue_cents",
+        "updated_at",
+    )
+    assert GOLD_PRIMARY_KEYS[LIVE_REVENUE_TABLE] == (
+        "window_start",
+        "region",
+        "platform",
+        "currency",
+    )
+    assert SERVING_PRIMARY_KEYS[LIVE_REVENUE_TABLE] == (
+        "window_start",
+        "region",
+        "platform",
+        "currency",
+    )
+    for column in (
+        "purchase_count",
+        "refund_count",
+        "gross_revenue_cents",
+        "refund_amount_cents",
+        "net_revenue_cents",
+    ):
+        assert isinstance(
+            GOLD_SCHEMAS[LIVE_REVENUE_TABLE][column].dataType, LongType
+        )
+    assert _TARGET_SPECS[LIVE_REVENUE_TABLE].topics == ("purchases",)
+    assert _TARGET_SPECS[LIVE_REVENUE_TABLE].enricher is None
 
 
 def test_serving_ddl_matches_gold_schemas_and_keys() -> None:
@@ -163,6 +202,9 @@ def test_serving_ddl_matches_gold_schemas_and_keys() -> None:
     assert "player_id TEXT NOT NULL PRIMARY KEY" in sql
     assert (
         "PRIMARY KEY (window_start, region, game_id, mode)" in sql
+    )
+    assert (
+        "PRIMARY KEY (window_start, region, platform, currency)" in sql
     )
 
 
@@ -281,6 +323,20 @@ def test_postgres_upsert_sql_uses_keys_and_latest_condition() -> None:
     )
     assert "window_start = EXCLUDED.window_start" not in ccu_sql
     assert "updated_at = EXCLUDED.updated_at" in ccu_sql
+
+    revenue_sql = upsert_sql(
+        LIVE_REVENUE_TABLE,
+        GOLD_COLUMNS[LIVE_REVENUE_TABLE],
+        SERVING_PRIMARY_KEYS[LIVE_REVENUE_TABLE],
+    )
+    assert revenue_sql.startswith(
+        "INSERT INTO serving.live_revenue_1m (window_start, window_end"
+    )
+    assert (
+        "ON CONFLICT (window_start, region, platform, currency) "
+        "DO UPDATE SET"
+    ) in revenue_sql
+    assert "net_revenue_cents = EXCLUDED.net_revenue_cents" in revenue_sql
 
     anti_cheat_sql = upsert_sql(
         ANTI_CHEAT_TABLE,

@@ -17,6 +17,7 @@ from pyspark.sql.types import TimestampType
 from generators.contracts import (
     GAMEPLAY_TOPIC,
     MATCH_TOPIC,
+    PURCHASES_TOPIC,
     REPORTS_TOPIC,
     SERVER_METRICS_TOPIC,
     SESSION_TOPIC,
@@ -25,6 +26,7 @@ from spark.gold_metrics import (
     aggregate_anti_cheat_features,
     aggregate_live_ccu,
     aggregate_live_matchmaking,
+    aggregate_live_revenue,
     aggregate_server_health,
     enrich_anti_cheat_flags,
     enrich_live_matchmaking,
@@ -48,6 +50,7 @@ from spark.streaming.gold_model import (
     GOLD_TABLES,
     LIVE_CCU_TABLE,
     LIVE_MATCHMAKING_TABLE,
+    LIVE_REVENUE_TABLE,
     SERVING_CONFLICT_CONDITIONS,
     SERVING_PRIMARY_KEYS,
     SERVER_HEALTH_TABLE,
@@ -109,6 +112,9 @@ _TARGET_SPECS: dict[str, GoldTargetSpec] = {
         topics=(GAMEPLAY_TOPIC, REPORTS_TOPIC),
         dimension_table="players",
         enricher=enrich_anti_cheat_flags,
+    ),
+    LIVE_REVENUE_TABLE: GoldTargetSpec(
+        topics=(PURCHASES_TOPIC,),
     ),
 }
 
@@ -306,6 +312,10 @@ def _aggregate_updates(
             feature_window=args.feature_window,
             thresholds=args.thresholds,
         )
+    if table == LIVE_REVENUE_TABLE:
+        return aggregate_live_revenue(
+            sources[0], window_duration=args.window_duration
+        )
     raise ValueError(f"unknown Gold target: {table!r}")
 
 
@@ -444,7 +454,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Stream Silver Delta tables into live Gold Delta tables and "
-            "Postgres serving tables. With no --target, all four Gold "
+            "Postgres serving tables. With no --target, all five Gold "
             "products run as independent queries."
         )
     )

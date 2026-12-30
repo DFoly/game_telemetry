@@ -12,6 +12,7 @@ from pyspark.sql import DataFrame, SparkSession
 from generators.contracts import (
     GAMEPLAY_TOPIC,
     MATCH_TOPIC,
+    PURCHASES_TOPIC,
     REPORTS_TOPIC,
     SERVER_METRICS_TOPIC,
     SESSION_TOPIC,
@@ -20,6 +21,7 @@ from spark.gold_metrics import (
     aggregate_anti_cheat_features,
     aggregate_live_ccu,
     aggregate_live_matchmaking,
+    aggregate_live_revenue,
     aggregate_server_health,
     enrich_anti_cheat_flags,
     enrich_live_matchmaking,
@@ -48,6 +50,7 @@ from spark.streaming.gold_model import (
     GOLD_TABLES,
     LIVE_CCU_TABLE,
     LIVE_MATCHMAKING_TABLE,
+    LIVE_REVENUE_TABLE,
     SERVER_HEALTH_TABLE,
     gold_paths,
 )
@@ -145,6 +148,7 @@ def _expected_rows(
     server_metrics = silver(SERVER_METRICS_TOPIC)
     gameplay_events = silver(GAMEPLAY_TOPIC)
     reports = silver(REPORTS_TOPIC)
+    purchases = silver(PURCHASES_TOPIC)
 
     matchmaking = enrich_live_matchmaking(
         aggregate_live_matchmaking(
@@ -177,6 +181,11 @@ def _expected_rows(
         LIVE_MATCHMAKING_TABLE: _collect_rows(matchmaking),
         SERVER_HEALTH_TABLE: _collect_rows(server_health),
         ANTI_CHEAT_TABLE: _collect_rows(anti_cheat),
+        LIVE_REVENUE_TABLE: _collect_rows(
+            aggregate_live_revenue(
+                purchases, window_duration=args.window_duration
+            )
+        ),
     }
 
 
