@@ -56,6 +56,21 @@ CREATE TABLE IF NOT EXISTS serving.server_health_1m (
     PRIMARY KEY (window_start, server_id)
 );
 
+CREATE TABLE IF NOT EXISTS serving.live_revenue_1m (
+    window_start TIMESTAMPTZ NOT NULL,
+    window_end TIMESTAMPTZ NOT NULL,
+    region TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    purchase_count BIGINT NOT NULL,
+    refund_count BIGINT NOT NULL,
+    gross_revenue_cents BIGINT NOT NULL,
+    refund_amount_cents BIGINT NOT NULL,
+    net_revenue_cents BIGINT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (window_start, region, platform, currency)
+);
+
 CREATE TABLE IF NOT EXISTS serving.anti_cheat_flags (
     window_start TIMESTAMPTZ NOT NULL,
     window_end TIMESTAMPTZ NOT NULL,

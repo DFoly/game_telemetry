@@ -30,12 +30,14 @@ GOLD_STREAM_ID_FILE = "_gold_stream_id"
 LIVE_CCU_TABLE = "live_ccu_1m"
 LIVE_MATCHMAKING_TABLE = "live_matchmaking_1m"
 SERVER_HEALTH_TABLE = "server_health_1m"
+LIVE_REVENUE_TABLE = "live_revenue_1m"
 ANTI_CHEAT_TABLE = "anti_cheat_flags"
 GOLD_TABLES = (
     LIVE_CCU_TABLE,
     LIVE_MATCHMAKING_TABLE,
     SERVER_HEALTH_TABLE,
     ANTI_CHEAT_TABLE,
+    LIVE_REVENUE_TABLE,
 )
 SERVING_SCHEMA = "serving"
 
@@ -109,6 +111,22 @@ SERVER_HEALTH_SCHEMA = StructType(
     ]
 )
 
+LIVE_REVENUE_SCHEMA = StructType(
+    [
+        field("window_start", TimestampType()),
+        field("window_end", TimestampType()),
+        field("region", StringType()),
+        field("platform", StringType()),
+        field("currency", StringType()),
+        field("purchase_count", LongType()),
+        field("refund_count", LongType()),
+        field("gross_revenue_cents", LongType()),
+        field("refund_amount_cents", LongType()),
+        field("net_revenue_cents", LongType()),
+        field("updated_at", TimestampType()),
+    ]
+)
+
 ANTI_CHEAT_FLAGS_SCHEMA = StructType(
     [
         field("window_start", TimestampType()),
@@ -146,6 +164,7 @@ GOLD_SCHEMAS = MappingProxyType(
         LIVE_MATCHMAKING_TABLE: LIVE_MATCHMAKING_SCHEMA,
         SERVER_HEALTH_TABLE: SERVER_HEALTH_SCHEMA,
         ANTI_CHEAT_TABLE: ANTI_CHEAT_FLAGS_SCHEMA,
+        LIVE_REVENUE_TABLE: LIVE_REVENUE_SCHEMA,
     }
 )
 GOLD_COLUMNS = MappingProxyType(
@@ -170,6 +189,12 @@ GOLD_PRIMARY_KEYS = MappingProxyType(
         LIVE_MATCHMAKING_TABLE: ("window_start", "region", "game_id", "mode"),
         SERVER_HEALTH_TABLE: ("window_start", "server_id"),
         ANTI_CHEAT_TABLE: ("window_start", "player_id"),
+        LIVE_REVENUE_TABLE: (
+            "window_start",
+            "region",
+            "platform",
+            "currency",
+        ),
     }
 )
 SERVING_PRIMARY_KEYS = MappingProxyType(
@@ -178,6 +203,12 @@ SERVING_PRIMARY_KEYS = MappingProxyType(
         LIVE_MATCHMAKING_TABLE: ("window_start", "region", "game_id", "mode"),
         SERVER_HEALTH_TABLE: ("window_start", "server_id"),
         ANTI_CHEAT_TABLE: ("player_id",),
+        LIVE_REVENUE_TABLE: (
+            "window_start",
+            "region",
+            "platform",
+            "currency",
+        ),
     }
 )
 GOLD_METRIC_COLUMNS = MappingProxyType(
@@ -264,6 +295,8 @@ __all__ = [
     "LIVE_CCU_TABLE",
     "LIVE_MATCHMAKING_SCHEMA",
     "LIVE_MATCHMAKING_TABLE",
+    "LIVE_REVENUE_SCHEMA",
+    "LIVE_REVENUE_TABLE",
     "SERVING_CONFLICT_CONDITIONS",
     "SERVING_PRIMARY_KEYS",
     "SERVING_SCHEMA",

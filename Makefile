@@ -5,7 +5,8 @@ COMPOSE_CORE = docker compose --env-file .env -f compose/core.yml
 COMPOSE_ALL  = docker compose --env-file .env -f compose/core.yml -f compose/airflow.yml
 
 .PHONY: up-core up-airflow up-all down nuke ps logs topics \
-        smoke-kafka smoke-minio smoke-postgres smoke-spark smoke-airflow smoke-all \
+        smoke-kafka smoke-minio smoke-postgres smoke-spark smoke-grafana \
+        smoke-airflow smoke-all \
         stream-bronze verify-bronze stream-silver verify-silver \
         load-dims sync-dims verify-dims stream-gold verify-gold
 
@@ -44,10 +45,13 @@ smoke-postgres:
 smoke-spark:
 	bash scripts/smoke_spark.sh
 
+smoke-grafana:
+	uv run python scripts/smoke_grafana.py
+
 smoke-airflow:
 	docker exec airflow-scheduler airflow dags test smoke_spark_batch
 
-smoke-all: smoke-kafka smoke-minio smoke-postgres smoke-spark smoke-airflow
+smoke-all: smoke-kafka smoke-minio smoke-postgres smoke-spark smoke-grafana smoke-airflow
 
 stream-bronze:
 	TOPIC="$(TOPIC)" ONCE="$(ONCE)" \

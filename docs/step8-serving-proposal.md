@@ -1,6 +1,7 @@
 # Step 8 Proposal: Serving Dashboard and Live Revenue
 
-Status: **Draft for review**  
+Status: **Accepted (2026-12-30)**
+
 Date: 2026-12-30
 
 ## Concise description
@@ -77,7 +78,7 @@ Provisioned repository files:
 Dashboard defaults: UTC time, 10-second refresh, recent time range (for example
 last 15 minutes), Postgres time-filter macros on `window_start`.
 
-### Proposed panels
+### Panels
 
 | Panel group | Source table | Display |
 | --- | --- | --- |
@@ -139,7 +140,7 @@ Notes:
 
 ## 5. Verification and commands
 
-Proposed additions:
+Verification additions:
 
 - Extend `make verify-gold` / `scripts/verify_gold.py` to reconcile
   `live_revenue_1m` (Delta, batch recomputation from Silver, Postgres) and
@@ -171,7 +172,7 @@ Update docs (`design_to_do.md`, `docs/architecture-overview.md`,
 `data-design.md`, `gold-metrics.md`) and add a Step 8 serving dashboard guide
 with panel descriptions and the live run/stop instructions.
 
-## 6. Proposed files
+## 6. Files and commands
 
 - `compose/core.yml` — Grafana service and volume.
 - `grafana/provisioning/datasources/postgres.yml`.
@@ -187,13 +188,18 @@ with panel descriptions and the live run/stop instructions.
 - `Makefile` — Grafana smoke target; Gold targets include revenue by default.
 - Docs updates listed above.
 
-## 7. Review points
+## 7. Resolved design decisions
 
-1. Should `live_revenue_1m` join the existing Gold stream as a fifth target
-   (recommended, reuses `make stream-gold`/`verify-gold`), or run as a separate
-   job?
-2. Is the revenue contract above correct: group by
+All review points were answered on 2026-12-30:
+
+1. **Gold stream:** `live_revenue_1m` joins the existing Gold stream as a
+   fifth target, reusing `make stream-gold` and `make verify-gold`.
+2. **Revenue contract:** confirmed as proposed — group by
    `(window_start, region, platform, currency)`, amounts in cents, net =
-   gross − refunds, no FX conversion?
-3. Grafana admin credentials via new `.env` keys
-   (`GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD`) and port `3000` — okay?
+   gross − refunds, no FX conversion.
+3. **Grafana credentials:** `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD`
+   via `.env` with local defaults, served on port `3000` from
+   `compose/core.yml`.
+
+Implementation notes are recorded in [serving-dashboard.md](serving-dashboard.md)
+and [gold-metrics.md](gold-metrics.md).

@@ -147,6 +147,47 @@ def aggregate_live_ccu(
     )
 
 
+def aggregate_live_revenue(
+    purchases: DataFrame,
+    *,
+    window_duration: str = DEFAULT_WINDOW_DURATION,
+) -> DataFrame:
+    """Aggregate purchase/refund events into per-currency revenue windows."""
+
+    purchase = F.col("event_type") == "purchase"
+    refund = F.col("event_type") == "refund"
+    amount_cents = F.col("amount_cents").cast(LongType())
+    grouped = purchases.groupBy(
+        F.window("event_time", window_duration),
+        "region",
+        "platform",
+        "currency",
+    ).agg(
+        F.count(F.when(purchase, F.lit(1))).alias("purchase_count"),
+        F.count(F.when(refund, F.lit(1))).alias("refund_count"),
+        F.coalesce(F.sum(F.when(purchase, amount_cents)), F.lit(0))
+        .cast(LongType())
+        .alias("gross_revenue_cents"),
+        F.coalesce(F.sum(F.when(refund, amount_cents)), F.lit(0))
+        .cast(LongType())
+        .alias("refund_amount_cents"),
+    )
+    return grouped.select(
+        F.col("window.start").alias("window_start"),
+        F.col("window.end").alias("window_end"),
+        "region",
+        "platform",
+        "currency",
+        "purchase_count",
+        "refund_count",
+        "gross_revenue_cents",
+        "refund_amount_cents",
+        (F.col("gross_revenue_cents") - F.col("refund_amount_cents"))
+        .cast(LongType())
+        .alias("net_revenue_cents"),
+    )
+
+
 def aggregate_live_matchmaking(
     match_events: DataFrame,
     *,
@@ -610,6 +651,7 @@ __all__ = [
     "aggregate_anti_cheat_features",
     "aggregate_live_ccu",
     "aggregate_live_matchmaking",
+    "aggregate_live_revenue",
     "aggregate_server_health",
     "enrich_anti_cheat_flags",
     "enrich_live_matchmaking",
