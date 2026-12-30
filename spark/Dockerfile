@@ -8,7 +8,7 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 # to the same version as the generator's uv.lock.
 RUN uv python install 3.12 \
  && uv venv --python 3.12 /opt/venv \
- && uv pip install --python /opt/venv/bin/python "pydantic==2.14.4" \
+ && uv pip install --python /opt/venv/bin/python "pydantic==2.14.4" "psycopg[binary]==3.3.10" \
  && chmod -R a+rX /opt/python /opt/venv
 
 # The application code is baked into the image so driver and executors run the
@@ -17,6 +17,7 @@ COPY spark /opt/app/spark
 COPY generators/__init__.py /opt/app/generators/__init__.py
 COPY generators/contracts.py /opt/app/generators/contracts.py
 COPY generators/dimension_contract.py /opt/app/generators/dimension_contract.py
+COPY scripts/postgres_serving_schema.sql /opt/app/scripts/postgres_serving_schema.sql
 RUN /opt/venv/bin/python -c \
       "import pathlib, site; pathlib.Path(site.getsitepackages()[0], 'game_telemetry.pth').write_text('/opt/app\n')" \
  && chmod -R a+rX /opt/app

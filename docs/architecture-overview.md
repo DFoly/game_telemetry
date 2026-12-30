@@ -67,15 +67,19 @@ Notes:
 - **Storage:** MinIO holds the `bronze`, `silver`, `gold` and `checkpoints`
   buckets; all lake tables are Delta.
 - **Streaming path:** Generator → Kafka → Spark Structured Streaming writes
-  Bronze, then Silver, then Gold, with watermarks for late console/mobile
-  events and a dead-letter topic for malformed rows.
+  Bronze, then Silver, then live Gold (`live_ccu_1m`, `live_matchmaking_1m`,
+  `server_health_1m`, `anti_cheat_flags`), with watermarks for late
+  console/mobile events and a dead-letter topic for malformed rows.
 - **Batch path:** Airflow triggers PySpark batch jobs that rebuild hourly/daily
   Gold tables from Bronze/Silver and reconcile them against streaming estimates.
 - **Dimensions:** Postgres `game.dims` holds players, devices, game modes and
   servers; Step 6 snapshots them into `s3a://bronze/dim_*` and
   `s3a://silver/dim_*` over JDBC. Debezium CDC streaming into Kafka is planned
   for a later step.
-- **Serving:** Gold tables sync to Postgres, which backs Grafana.
+- **Serving:** Gold `foreachBatch` writes upsert into a Postgres `serving`
+  schema (`serving.live_ccu_1m`, `serving.live_matchmaking_1m`,
+  `serving.server_health_1m`, and latest-per-player `serving.anti_cheat_flags`),
+  which backs Grafana.
 - **Observability:** Prometheus feeds Grafana with Kafka lag, Spark batch time
   and Airflow SLA metrics.
 
@@ -86,10 +90,10 @@ Notes:
 | Generator | Emits session events; match/gameplay/etc. later | Built (v0) |
 | Kafka (KRaft) | Event bus, one broker for now | Built |
 | MinIO + Delta Lake | Lakehouse storage, checkpoint location | Built (smoke test) |
-| Spark (streaming) | Kafka → Bronze raw Delta + DLQ; Bronze → typed deduplicated Silver Delta + watermark quarantine | Implemented (Steps 3–5) |
+| Spark (streaming) | Kafka → Bronze raw Delta + DLQ; Bronze → typed deduplicated Silver Delta + watermark quarantine; Silver → live Gold metrics + anti-cheat flags | Implemented (Steps 3–5, 7) |
 | Spark (batch) | Dimension snapshot sync plus Airflow batch smoke job | Dimension sync implemented (Step 6) |
 | Airflow | Orchestration, smoke DAG | Scaffolded |
-| Postgres | Dimensions source (`game.dims`) today; serving store | Running; deterministic loader implemented (Step 6) |
+| Postgres | Dimension source (`game.dims`); live serving store (`serving.*`) | Running; deterministic dimensions (Step 6) and Gold serving upserts implemented (Step 7) |
 | Grafana | Live ops dashboard | Planned |
 | Prometheus | Kafka lag, Spark, Airflow metrics | Planned |
 | Debezium CDC | Postgres dimensions → Kafka | Planned |

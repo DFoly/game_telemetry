@@ -7,7 +7,7 @@ COMPOSE_ALL  = docker compose --env-file .env -f compose/core.yml -f compose/air
 .PHONY: up-core up-airflow up-all down nuke ps logs topics \
         smoke-kafka smoke-minio smoke-postgres smoke-spark smoke-airflow smoke-all \
         stream-bronze verify-bronze stream-silver verify-silver \
-        load-dims sync-dims verify-dims
+        load-dims sync-dims verify-dims stream-gold verify-gold
 
 up-core:
 	$(COMPOSE_CORE) up -d --build
@@ -76,3 +76,22 @@ sync-dims:
 
 verify-dims:
 	uv run python scripts/verify_dims.py $(if $(CONFIG),--config "$(CONFIG)",)
+
+stream-gold:
+	TARGET="$(TARGET)" ONCE="$(ONCE)" \
+	WATERMARK_DELAY="$(WATERMARK_DELAY)" \
+	TRIGGER_INTERVAL="$(TRIGGER_INTERVAL)" \
+	STARTING_VERSION="$(STARTING_VERSION)" \
+	WINDOW_DURATION="$(WINDOW_DURATION)" \
+	FEATURE_WINDOW="$(FEATURE_WINDOW)" \
+	SNAPSHOT_INTERVAL_SECONDS="$(SNAPSHOT_INTERVAL_SECONDS)" \
+	MIN_DAMAGE_EVENTS="$(MIN_DAMAGE_EVENTS)" \
+	AIM_ACCURACY_THRESHOLD="$(AIM_ACCURACY_THRESHOLD)" \
+	AIM_HEADSHOT_RATE_THRESHOLD="$(AIM_HEADSHOT_RATE_THRESHOLD)" \
+	REACTION_TIME_THRESHOLD_MS="$(REACTION_TIME_THRESHOLD_MS)" \
+	INFO_PRE_AIM_RATIO_THRESHOLD="$(INFO_PRE_AIM_RATIO_THRESHOLD)" \
+	MIN_REPORTS="$(MIN_REPORTS)" \
+	bash scripts/stream_gold.sh
+
+verify-gold:
+	uv run python scripts/verify_gold.py
