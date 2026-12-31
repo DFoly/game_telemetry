@@ -70,8 +70,12 @@ Notes:
   Bronze, then Silver, then live Gold (`live_ccu_1m`, `live_matchmaking_1m`,
   `server_health_1m`, `anti_cheat_flags`, `live_revenue_1m`), with watermarks
   for late console/mobile events and a dead-letter topic for malformed rows.
-- **Batch path:** Airflow triggers PySpark batch jobs that rebuild hourly/daily
-  Gold tables from Bronze/Silver and reconcile them against streaming estimates.
+- **Batch path:** Airflow runs hourly Delta `OPTIMIZE`/`VACUUM` maintenance,
+  daily PySpark rebuilds of `gold.retention_cohorts`,
+  `gold.monetization_daily`, and `gold.matchmaking_quality_daily` from Silver,
+  quality gates, and streaming-vs-batch reconciliation
+  (`gold.streaming_batch_reconciliation`). A manual DAG backfills an inclusive
+  UTC date range; see [batch-gold.md](batch-gold.md).
 - **Dimensions:** Postgres `game.dims` holds players, devices, game modes and
   servers; Step 6 snapshots them into `s3a://bronze/dim_*` and
   `s3a://silver/dim_*` over JDBC. Debezium CDC streaming into Kafka is planned
@@ -92,8 +96,8 @@ Notes:
 | Kafka (KRaft) | Event bus, one broker for now | Built |
 | MinIO + Delta Lake | Lakehouse storage, checkpoint location | Built (smoke test) |
 | Spark (streaming) | Kafka → Bronze raw Delta + DLQ; Bronze → typed deduplicated Silver Delta + watermark quarantine; Silver → live Gold metrics, revenue, and anti-cheat flags | Implemented (Steps 3–5, 7–8) |
-| Spark (batch) | Dimension snapshot sync plus Airflow batch smoke job | Dimension sync implemented (Step 6) |
-| Airflow | Orchestration, smoke DAG | Scaffolded |
+| Spark (batch) | Dimension snapshot sync; daily batch Gold rebuilds, quality gates, streaming reconciliation, and Delta maintenance | Implemented (Steps 6, 9) |
+| Airflow | Schedules hourly maintenance, daily batch Gold, and manual date-range backfill; no smoke DAG | Implemented (Step 9) |
 | Postgres | Dimension source (`game.dims`); live serving store (`serving.*`) | Running; deterministic dimensions (Step 6) and live Gold serving upserts implemented (Steps 7–8) |
 | Grafana | Live ops dashboard | Implemented in `compose/core.yml` with provisioned Postgres datasource and dashboard (Step 8) |
 | Prometheus | Kafka lag, Spark, Airflow metrics | Planned |

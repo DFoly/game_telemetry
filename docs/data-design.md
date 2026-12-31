@@ -26,9 +26,13 @@ Status note: the generator, validators, file backfill and Kafka replay tooling
 are implemented. Bronze ingestion (including per-topic DLQ tables and Kafka
 `dlq` publishing) is implemented in Step 3, the typed, deduplicated,
 partitioned Silver layer with watermark quarantine is implemented in Step 5,
-and live Gold streaming with Postgres serving and the Grafana dashboard is
-implemented in Steps 7–8. Batch Gold tables described in section 5 remain the
-target contract for Step 9.
+live Gold streaming with Postgres serving and the Grafana dashboard is
+implemented in Steps 7–8, and Step 9 implements the batch Gold tables
+`gold.retention_cohorts`, `gold.monetization_daily`,
+`gold.matchmaking_quality_daily`, and
+`gold.streaming_batch_reconciliation` with Airflow scheduling, quality gates,
+backfill, and Delta maintenance. Other batch tables listed in section 5 remain
+target contracts for later steps.
 
 ### Design principles
 
@@ -560,16 +564,20 @@ Because Gold is derived, the event families map to specific metric tables:
   window per player (`player_id` primary key); see
   [gold-metrics.md](gold-metrics.md) and
   [serving-dashboard.md](serving-dashboard.md).
-- **Batch Gold rebuilds**: Airflow-triggered PySpark jobs rebuild daily/hourly
-  Gold tables from Bronze/Silver — `gold.retention_cohorts` (first-login
-  cohorts and D1/D7/D30 returns from sessions), `gold.monetization_daily`
-  (purchases/refunds), `gold.matchmaking_quality_daily`,
+- **Batch Gold rebuilds (Step 9):** Airflow-triggered PySpark jobs rebuild
+  daily Gold tables from Silver:
+  `gold.retention_cohorts` (first-login cohorts and D1/D7/D30 returns from
+  sessions), `gold.monetization_daily` (purchases/refunds, ARPU/ARPPU,
+  conversion and refund rates), `gold.matchmaking_quality_daily`, and
+  `gold.streaming_batch_reconciliation` to compare additive streaming
+  estimates with the batch rebuild (measuring drift from late data and
+  duplicates). Quality gates, hourly Delta maintenance, and an inclusive
+  date-range backfill DAG run from the same jobs; see
+  [batch-gold.md](batch-gold.md). Still design targets:
   `gold.server_incident_daily`, `gold.moderation_reports_daily`,
-  `gold.cheater_features_daily`, and
-  `gold.streaming_batch_reconciliation` to compare streaming estimates with
-  the batch rebuild (measuring drift from late data and duplicates).
-  `gold.player_profile_scd2` is built from the dimension stream rather than
-  event topics.
+  `gold.cheater_features_daily`, `gold.combat_balance_daily`,
+  `gold.session_summary_daily`, and `gold.player_profile_scd2` (to be built
+  from the dimension stream rather than event topics).
 
 ### 5.3 Operational expectations this design supports
 

@@ -8,7 +8,8 @@ COMPOSE_ALL  = docker compose --env-file .env -f compose/core.yml -f compose/air
         smoke-kafka smoke-minio smoke-postgres smoke-spark smoke-grafana \
         smoke-airflow smoke-all \
         stream-bronze verify-bronze stream-silver verify-silver \
-        load-dims sync-dims verify-dims stream-gold verify-gold
+        load-dims sync-dims verify-dims stream-gold verify-gold \
+        batch-gold batch-quality batch-reconcile maintenance verify-batch
 
 up-core:
 	$(COMPOSE_CORE) up -d --build
@@ -49,7 +50,9 @@ smoke-grafana:
 	uv run python scripts/smoke_grafana.py
 
 smoke-airflow:
-	docker exec airflow-scheduler airflow dags test smoke_spark_batch
+	docker exec airflow-scheduler airflow dags list-import-errors
+	docker exec airflow-scheduler airflow dags list | grep -E "gold_batch_daily|gold_batch_backfill|gold_maintenance_compaction"
+	docker exec airflow-scheduler airflow dags test gold_maintenance_compaction
 
 smoke-all: smoke-kafka smoke-minio smoke-postgres smoke-spark smoke-grafana smoke-airflow
 
@@ -99,3 +102,26 @@ stream-gold:
 
 verify-gold:
 	uv run python scripts/verify_gold.py
+
+batch-gold:
+	START_DATE="$(START_DATE)" END_DATE="$(END_DATE)" \
+	SILVER_ROOT="$(SILVER_ROOT)" GOLD_ROOT="$(GOLD_ROOT)" \
+	bash scripts/batch_gold.sh
+
+batch-quality:
+	START_DATE="$(START_DATE)" END_DATE="$(END_DATE)" \
+	SCOPE="$(SCOPE)" SILVER_ROOT="$(SILVER_ROOT)" GOLD_ROOT="$(GOLD_ROOT)" \
+	bash scripts/batch_quality.sh
+
+batch-reconcile:
+	START_DATE="$(START_DATE)" END_DATE="$(END_DATE)" \
+	GOLD_ROOT="$(GOLD_ROOT)" TOLERANCE="$(TOLERANCE)" \
+	bash scripts/batch_reconciliation.sh
+
+maintenance:
+	BRONZE_ROOT="$(BRONZE_ROOT)" SILVER_ROOT="$(SILVER_ROOT)" \
+	GOLD_ROOT="$(GOLD_ROOT)" VACUUM_RETAIN_HOURS="$(VACUUM_RETAIN_HOURS)" \
+	bash scripts/maintenance.sh
+
+verify-batch:
+	uv run python scripts/verify_batch.py

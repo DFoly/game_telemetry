@@ -8,7 +8,7 @@ Target pipeline: **Python synthetic generator → Kafka (KRaft) → PySpark Stru
 ### Built so far
 
 - **Infrastructure (`compose/core.yml`)**: Kafka 3.9.0 single-broker KRaft (external `localhost:9094`, internal `kafka:9092`); MinIO (ports 9000/9001); Postgres 17 (port 5433, `wal_level=logical`, only `airflow` DB created so far); Spark 4.1.4 master/worker (`spark://spark-master:7077`) with Delta 4.3.0, Kafka connector, S3A jars via Ivy. Smoke jobs for Kafka, MinIO, Postgres, Spark, Airflow exist.
-- **Airflow 3.4.1** (`compose/airflow.yml`) with LocalExecutor and a `smoke_spark_batch` DAG running `spark/batch/smoke_batch.py`.
+- **Airflow 3.4.1** (`compose/airflow.yml`) with LocalExecutor and Step 9 DAGs for hourly Delta maintenance, daily batch Gold/quality/reconciliation, and manual date-range backfill (`airflow/dags/`).
 - **Generator (`generators/`)**: complete synthetic simulator (v0+) with deterministic dims, sessions, matchmaking, server metrics/incidents, gameplay, hidden cheaters, purchases/refunds, reports, delivery noise, file/Kafka sinks, backfill validation and replay, and tests. See `generators/README.md` for details.
 - **`docs/architecture-overview.md`**: full target architecture diagram and component status.
 - **Not built yet**: real Spark streaming ingestion jobs (only a deliberately minimal `spark/streaming/smoke_stream.py` Kafka→Delta smoke test), schema registry, Debezium, serving store sync, dashboards, observability stack (observability compose file is empty).

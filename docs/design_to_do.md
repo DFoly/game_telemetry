@@ -1,6 +1,6 @@
 # Next Steps: Game Telemetry Platform
 
-Build the ingestion path in this order: topics, schemas, bronze, silver, gold, then batch, serving and hardening. Each step lists a done-when check. Steps 0–8 are **COMPLETED**; Step 9 is next.
+Build the ingestion path in this order: topics, schemas, bronze, silver, gold, then batch, serving and hardening. Each step lists a done-when check. Steps 0–9 are **COMPLETED**; Step 10 is next.
 
 ## Step 0: Lock in the generator — COMPLETED
 
@@ -209,12 +209,42 @@ Grafana lives in `core.yml` rather than a separate compose file, and revenue is
 a live one-minute table from Silver purchases rather than waiting for Step 9
 batch aggregation.
 
-## Step 9: Airflow batch
+## Step 9: Airflow batch — COMPLETED
 
 1. Replace the smoke DAG with hourly compaction and optimization.
 2. Add daily gold rebuilds from silver: retention, ARPU, refund rates and matchmaking quality.
 3. Add quality gates and a reconciliation job that compares batch results with streaming estimates.
 4. Add a backfill DAG that takes a date range.
+
+Status: COMPLETED (2026-12-30). Replaced `smoke_spark_batch` with three DAGs:
+`gold_maintenance_compaction` (`0 * * * *` UTC, Delta `OPTIMIZE` with
+configured `ZORDER` + `VACUUM RETAIN 168 HOURS`), `gold_batch_daily`
+(`0 2 * * *` UTC), and manual `gold_batch_backfill` (`start_date`/`end_date`
+inclusive UTC). Batch PySpark jobs live in `spark/batch/` with batch Gold
+schemas in `batch_gold_model.py`: `gold.retention_cohorts`,
+`gold.monetization_daily`, `gold.matchmaking_quality_daily`, and
+`gold.streaming_batch_reconciliation`. Quality gates validate schemas, keys,
+values, completeness, and reconciliation pass/fail; Additive revenue
+(counts/gross/refund/net) and matchmaking (`queue_joined`,
+`queue_time_samples`) metrics are reconciled against streaming Gold. Commands
+and details are in [batch-gold.md](batch-gold.md).
+
+Deviations/details:
+
+- The daily/backfill chain has a fourth task, `verify_reconciliation`, after
+  the reconciliation job writes rows, so the reconciliation quality gate can
+  fail the DAG; the other three stages are rebuild → batch quality → reconcile.
+- The Airflow image mounts `spark/` and `generators/` under `/opt/jobs` with
+  `PYTHONPATH=/opt/airflow/dags:/opt/jobs` so driver imports resolve; Spark jobs
+  use the existing `SparkSubmitOperator`/MinIO/Delta configuration.
+- `scripts/verify_batch.py` accepts optional `--gold-root`/`--silver-root`/
+  `--bronze-root` for isolated verification (and defaults to the standard
+  `s3a://gold`, `s3a://silver`, `s3a://bronze`). On the deterministic fixture,
+  the batch tables hold 1 retention row (77 cohort players, D1/D7/D30 null),
+  1 monetization row (44 purchases, 23 refunds, 57,569 gross cents, 29,928
+  refund cents, 27,641 net cents), 1 matchmaking row (174 queue joins, 13
+  matches found/started, 12 ended, 125 queue-time samples), and 7 passing
+  reconciliation rows (0 failed).
 
 ## Step 10: Evaluate anti-cheat
 

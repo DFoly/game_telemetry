@@ -12,11 +12,13 @@ x-airflow-common: &airflow-common
     AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_SECRET}
     AIRFLOW__API__SECRET_KEY: ${AIRFLOW_SECRET}
     AIRFLOW_CONN_SPARK_DEFAULT: spark://spark-master:7077
+    PYTHONPATH: /opt/airflow/dags:/opt/jobs
     MINIO_ROOT_USER: ${MINIO_ROOT_USER}
     MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
   volumes:
     - ../airflow/dags:/opt/airflow/dags
     - ../spark:/opt/jobs:ro
+    - ../generators:/opt/jobs/generators:ro
     - airflow_logs:/opt/airflow/logs
     - airflow_ivy:/ivy
   depends_on:

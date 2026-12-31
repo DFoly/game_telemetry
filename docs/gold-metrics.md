@@ -288,7 +288,9 @@ helpers, and Grafana provisioning/dashboard validation).
   `TARGET=...` for a single table. Live mode uses a processing-time trigger
   (default 10 seconds).
 - Grafana provisioning and the live dashboard are implemented in Step 8; see
-  [serving-dashboard.md](serving-dashboard.md). Deferred: Airflow
-  scheduling/compaction and daily batch rebuilds/backfills (Step 9),
-  anti-cheat precision/recall tuning against `PlayerTruth` (Step 10), and
-  Debezium CDC / Schema Registry / hardening (Step 12).
+  [serving-dashboard.md](serving-dashboard.md).
+- Airflow scheduling, Delta maintenance, daily batch rebuilds, quality gates,
+  streaming reconciliation, and backfills are implemented in Step 9; see
+  [batch-gold.md](batch-gold.md). Deferred: anti-cheat precision/recall tuning
+  against `PlayerTruth` (Step 10), and Debezium CDC / Schema Registry /
+  hardening (Step 12).
