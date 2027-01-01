@@ -19,7 +19,8 @@ s3a://silver/dim_*           ──► current-snapshot joins   ─┤
 ```
 
 Hidden `PlayerTruth` fields are never read or written by Gold or serving
-tables. Step 10 evaluates the flags against hidden truth offline.
+tables. Step 10 evaluates the flags against hidden truth offline; see
+[ADR 0003](adr/0003-anti-cheat-rule-evaluation-and-thresholds.md).
 
 ## Streaming model
 
@@ -151,15 +152,32 @@ Delta primary key: `(window_start, player_id)`; Delta retains per-window
 history.
 
 Default rule thresholds (all overridable by CLI/`stream_gold.sh` env and tuned
-in Step 10):
+against hidden truth in Step 10):
 
-- sample gate: `damage_events >= 5`;
-- `flag_aim`: accuracy `>= 0.45`, headshot rate `>= 0.30`, or mean reaction
+- sample gate: `damage_events >= 8`;
+- `flag_aim`: accuracy `>= 0.45`, headshot rate `>= 0.45`, or mean reaction
   time `<= 350 ms`;
-- `flag_info`: pre-aim ratio `>= 0.35` or mean reaction time `<= 350 ms`;
-- `flag_reported`: `reports_received >= 2` (independent of the sample gate);
+- `flag_info`: pre-aim ratio `>= 0.40` or mean reaction time `<= 350 ms`;
+- `flag_reported`: `reports_received >= 3` (independent of the sample gate);
 - reason codes in order: `aim:accuracy`, `aim:headshot`, `aim:reaction`,
   `info:pre_aim`, `info:reaction`, `reported`.
+
+### Anti-cheat evaluation (Step 10)
+
+`make evaluate-anti-cheat` (add `TUNE=1` for the threshold grid search) runs a
+Spark export job to read only production feature/flag rows from
+`gold.anti_cheat_flags`, then generates hidden `PlayerTruth` from the scenario
+config in the host process. Hidden truth is never written to MinIO, Delta,
+Postgres, Kafka, or logs; only aggregate confusion metrics and threshold
+recommendations are emitted. See
+[ADR 0003](adr/0003-anti-cheat-rule-evaluation-and-thresholds.md) for the
+baseline-vs-tuned precision/recall results and the small-fixture caveat.
+
+On the deterministic fixture, the tuned defaults improved player-level
+`flagged` precision from `0.474` to `0.692` at `0.600` recall (F1 `0.529` to
+`0.643`) and reduced false positives on non-cheaters from 10 to 4. Existing
+local Gold rows built before Step 10 retain their previous flags until rebuilt
+or replayed.
 
 ### `gold.live_revenue_1m`
 
@@ -219,6 +237,8 @@ make stream-gold                   # live all five Gold queries (10s trigger)
 make stream-gold ONCE=1            # bounded catch-up then exit
 make stream-gold TARGET=anti_cheat_flags ONCE=1
 make verify-gold                   # full Gold verification on Silver fixture
+make evaluate-anti-cheat           # hidden-truth anti-cheat report
+make evaluate-anti-cheat TUNE=1    # include deterministic threshold search
 make smoke-grafana                 # Grafana health, datasource and dashboard
 ```
 
@@ -269,15 +289,20 @@ against Delta and Postgres):
 - `live_ccu_1m`: **178 rows**
 - `live_matchmaking_1m`: **73 rows**
 - `server_health_1m`: **173 rows**
-- `anti_cheat_flags`: **54 rows**, **24 flagged players**
+- `anti_cheat_flags`: **54 rows**; with the Step 10 tuned defaults,
+  **14 flagged windows across 13 players** (pre-Step-10 baseline: 24 flagged
+  windows across 19 players)
 - `live_revenue_1m`: **51 rows** (44 purchases, 23 refunds, net 27,641 cents)
 - Total: **529 Gold rows**; Delta and Postgres matched for all five tables.
 
 Unit tests live in `spark/tests/test_gold.py`,
-`generators/tests/test_verify_gold.py`, and
+`spark/tests/test_anti_cheat_evaluation.py`,
+`generators/tests/test_verify_gold.py`,
+`generators/tests/test_evaluate_anti_cheat.py`, and
 `generators/tests/test_grafana_serving.py` (schemas/DDL consistency, thresholds
-and reason edge cases, Postgres upsert SQL, reconciliation comparison, verifier
-helpers, and Grafana provisioning/dashboard validation).
+and reason edge cases, hidden-truth evaluation/tuning, Postgres upsert SQL,
+reconciliation comparison, verifier helpers, and Grafana
+provisioning/dashboard validation).
 
 ## Operational notes and deferred work
 
@@ -291,6 +316,7 @@ helpers, and Grafana provisioning/dashboard validation).
   [serving-dashboard.md](serving-dashboard.md).
 - Airflow scheduling, Delta maintenance, daily batch rebuilds, quality gates,
   streaming reconciliation, and backfills are implemented in Step 9; see
-  [batch-gold.md](batch-gold.md). Deferred: anti-cheat precision/recall tuning
-  against `PlayerTruth` (Step 10), and Debezium CDC / Schema Registry /
-  hardening (Step 12).
+  [batch-gold.md](batch-gold.md). Anti-cheat precision/recall evaluation and
+  threshold tuning are implemented in Step 10; see
+  [ADR 0003](adr/0003-anti-cheat-rule-evaluation-and-thresholds.md). Deferred:
+  Debezium CDC / Schema Registry / hardening (Step 12).

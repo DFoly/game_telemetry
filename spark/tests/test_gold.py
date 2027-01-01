@@ -212,7 +212,7 @@ def test_anti_cheat_rules_thresholds_and_reason_order() -> None:
     defaults = AntiCheatThresholds()
 
     flags = evaluate_anti_cheat_rules(
-        damage_events=4,
+        damage_events=7,
         accuracy=0.99,
         headshot_rate=0.99,
         mean_reaction_ms=100.0,
@@ -223,33 +223,33 @@ def test_anti_cheat_rules_thresholds_and_reason_order() -> None:
     assert flags == (False, False, False, False, [])
 
     accuracy = evaluate_anti_cheat_rules(
-        damage_events=5,
+        damage_events=8,
         accuracy=0.45,
-        headshot_rate=0.29,
+        headshot_rate=0.44,
         mean_reaction_ms=351.0,
-        pre_aim_ratio=0.34,
+        pre_aim_ratio=0.39,
         reports_received=0,
         thresholds=defaults,
     )
     assert accuracy == (True, False, False, True, ["aim:accuracy"])
 
     headshot = evaluate_anti_cheat_rules(
-        damage_events=5,
+        damage_events=8,
         accuracy=0.44,
-        headshot_rate=0.30,
+        headshot_rate=0.45,
         mean_reaction_ms=351.0,
-        pre_aim_ratio=0.34,
+        pre_aim_ratio=0.39,
         reports_received=0,
         thresholds=defaults,
     )
     assert headshot == (True, False, False, True, ["aim:headshot"])
 
     reaction = evaluate_anti_cheat_rules(
-        damage_events=5,
+        damage_events=8,
         accuracy=0.44,
-        headshot_rate=0.29,
+        headshot_rate=0.44,
         mean_reaction_ms=350.0,
-        pre_aim_ratio=0.34,
+        pre_aim_ratio=0.39,
         reports_received=0,
         thresholds=defaults,
     )
@@ -262,17 +262,17 @@ def test_anti_cheat_rules_thresholds_and_reason_order() -> None:
     )
 
     pre_aim = evaluate_anti_cheat_rules(
-        damage_events=5,
+        damage_events=8,
         accuracy=0.44,
-        headshot_rate=0.29,
+        headshot_rate=0.44,
         mean_reaction_ms=351.0,
-        pre_aim_ratio=0.35,
+        pre_aim_ratio=0.40,
         reports_received=0,
         thresholds=defaults,
     )
     assert pre_aim == (False, True, False, True, ["info:pre_aim"])
 
-    reported = evaluate_anti_cheat_rules(
+    below_reports = evaluate_anti_cheat_rules(
         damage_events=0,
         accuracy=0.0,
         headshot_rate=0.0,
@@ -281,12 +281,23 @@ def test_anti_cheat_rules_thresholds_and_reason_order() -> None:
         reports_received=2,
         thresholds=defaults,
     )
+    assert below_reports == (False, False, False, False, [])
+
+    reported = evaluate_anti_cheat_rules(
+        damage_events=0,
+        accuracy=0.0,
+        headshot_rate=0.0,
+        mean_reaction_ms=None,
+        pre_aim_ratio=0.0,
+        reports_received=3,
+        thresholds=defaults,
+    )
     assert reported == (False, False, True, True, ["reported"])
 
     everything = evaluate_anti_cheat_rules(
-        damage_events=5,
+        damage_events=8,
         accuracy=0.50,
-        headshot_rate=0.40,
+        headshot_rate=0.45,
         mean_reaction_ms=300.0,
         pre_aim_ratio=0.40,
         reports_received=3,

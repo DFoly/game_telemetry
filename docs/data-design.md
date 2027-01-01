@@ -594,4 +594,9 @@ Because Gold is derived, the event families map to specific metric tables:
   snapshots), and gameplay metrics respond to server latency/loss.
 - **Anti-cheat evaluation**: hidden labels live outside the event pipeline, so
   `gold.anti_cheat_flags` can be scored offline for precision/recall without
-  contaminating production features.
+  contaminating production features. Step 10 implements this via
+  `make evaluate-anti-cheat`: a Spark export job reads only production
+  feature/flag rows, the host evaluates and tunes against `PlayerTruth`
+  regenerated from the scenario config, and only aggregate metrics leave the
+  evaluator. See
+  [ADR 0003](adr/0003-anti-cheat-rule-evaluation-and-thresholds.md).

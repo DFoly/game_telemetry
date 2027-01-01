@@ -1,6 +1,6 @@
 # Next Steps: Game Telemetry Platform
 
-Build the ingestion path in this order: topics, schemas, bronze, silver, gold, then batch, serving and hardening. Each step lists a done-when check. Steps 0–9 are **COMPLETED**; Step 10 is next.
+Build the ingestion path in this order: topics, schemas, bronze, silver, gold, then batch, serving and hardening. Each step lists a done-when check. Steps 0–10 are **COMPLETED**; Step 11 is next.
 
 ## Step 0: Lock in the generator — COMPLETED
 
@@ -246,9 +246,33 @@ Deviations/details:
   matches found/started, 12 ended, 125 queue-time samples), and 7 passing
   reconciliation rows (0 failed).
 
-## Step 10: Evaluate anti-cheat
+## Step 10: Evaluate anti-cheat — COMPLETED
 
 Join flagged players to the hidden `PlayerTruth` table and compute precision and recall by `cheater_type` (`aim` vs `info`). Tune thresholds, and write the results up as an ADR.
+
+Status: COMPLETED (2027-01-01). Implemented host-side evaluation and
+deterministic threshold tuning in `spark/anti_cheat_evaluation.py` and
+`scripts/evaluate_anti_cheat.py`, with a Spark export job
+(`spark/verification/export_anti_cheat_features.py`) that reads only
+production feature/flag columns from `gold.anti_cheat_flags`. Hidden
+`PlayerTruth` is regenerated from the scenario config in the host process and
+never written to storage. `make evaluate-anti-cheat` reports player-level and
+window-level precision/recall/confusion metrics by `cheater_type` (`aim`,
+`info`, `none`) and exposes `TUNE=1` for the 17,280-candidate deterministic
+grid. On the Step 5 fixture the tuned defaults raised player-level `flagged`
+precision from `0.474` to `0.692` at `0.600` recall (F1 `0.529` to `0.643`) and
+reduced false positives on non-cheaters from 10 to 4. Adopted thresholds:
+`min_damage_events=8`, `aim_accuracy=0.45`, `aim_headshot_rate=0.45`,
+`info_pre_aim_ratio=0.40`, `min_reports=3`, retaining `reaction_time_ms=350`
+(the grid selected 200 only by tie-break because no fixture window met the
+reaction rule). Deviations/notes: evaluation scores existing
+`gold.anti_cheat_flags` only (no `cheater_features_daily`); hidden truth is not
+landed in storage; the small fixture caveat is documented. Full results and
+alternatives are in
+[ADR 0003](adr/0003-anti-cheat-rule-evaluation-and-thresholds.md). Existing
+local Gold rows retain prior flags until rebuilt; verification covered pure
+evaluation/tuning/export tests and the local fixture export. See
+[step10-anti-cheat-proposal.md](step10-anti-cheat-proposal.md).
 
 ## Step 11: Observability
 
@@ -267,5 +291,5 @@ Fill in `observability.yml` with Prometheus and Grafana. Track Kafka consumer la
 | --- | --- | --- | --- |
 | A | 1 to 4 | Recoverable bronze layer | COMPLETED |
 | B | 5 to 8 | End-to-end live dashboard | COMPLETED |
-| C | 9 to 10 | Batch and an evaluated anti-cheat rules engine | PENDING |
+| C | 9 to 10 | Batch and an evaluated anti-cheat rules engine | COMPLETED |
 | D | 11 to 12 | Production-style story | PENDING |

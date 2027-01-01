@@ -262,10 +262,10 @@ def test_serving_empty_issues_allows_absent_tables_and_flags_rows() -> None:
 
 def test_default_thresholds_match_verifier_expectations() -> None:
     thresholds = AntiCheatThresholds()
-    assert thresholds.min_damage_events == 5
+    assert thresholds.min_damage_events == 8
     assert thresholds.aim_accuracy == 0.45
-    assert thresholds.aim_headshot_rate == 0.30
+    assert thresholds.aim_headshot_rate == 0.45
     assert thresholds.reaction_time_ms == 350.0
-    assert thresholds.info_pre_aim_ratio == 0.35
-    assert thresholds.min_reports == 2
+    assert thresholds.info_pre_aim_ratio == 0.40
+    assert thresholds.min_reports == 3
     assert verify.ANTI_CHEAT_TABLE == ANTI_CHEAT_TABLE
