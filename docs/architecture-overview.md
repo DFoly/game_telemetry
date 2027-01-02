@@ -76,6 +76,11 @@ Notes:
   quality gates, and streaming-vs-batch reconciliation
   (`gold.streaming_batch_reconciliation`). A manual DAG backfills an inclusive
   UTC date range; see [batch-gold.md](batch-gold.md).
+- **Anti-cheat evaluation:** Step 10 scores `gold.anti_cheat_flags` against
+  hidden `PlayerTruth` offline; the Spark job exports only production
+  feature/flag rows and hidden truth stays in the host evaluator. Tuned rule
+  thresholds and precision/recall results are recorded in
+  [ADR 0003](adr/0003-anti-cheat-rule-evaluation-and-thresholds.md).
 - **Dimensions:** Postgres `game.dims` holds players, devices, game modes and
   servers; Step 6 snapshots them into `s3a://bronze/dim_*` and
   `s3a://silver/dim_*` over JDBC. Debezium CDC streaming into Kafka is planned
@@ -96,7 +101,7 @@ Notes:
 | Kafka (KRaft) | Event bus, one broker for now | Built |
 | MinIO + Delta Lake | Lakehouse storage, checkpoint location | Built (smoke test) |
 | Spark (streaming) | Kafka → Bronze raw Delta + DLQ; Bronze → typed deduplicated Silver Delta + watermark quarantine; Silver → live Gold metrics, revenue, and anti-cheat flags | Implemented (Steps 3–5, 7–8) |
-| Spark (batch) | Dimension snapshot sync; daily batch Gold rebuilds, quality gates, streaming reconciliation, and Delta maintenance | Implemented (Steps 6, 9) |
+| Spark (batch) | Dimension snapshot sync; daily batch Gold rebuilds, quality gates, streaming reconciliation, and Delta maintenance; offline anti-cheat feature export/evaluation | Implemented (Steps 6, 9, 10) |
 | Airflow | Schedules hourly maintenance, daily batch Gold, and manual date-range backfill; no smoke DAG | Implemented (Step 9) |
 | Postgres | Dimension source (`game.dims`); live serving store (`serving.*`) | Running; deterministic dimensions (Step 6) and live Gold serving upserts implemented (Steps 7–8) |
 | Grafana | Live ops dashboard | Implemented in `compose/core.yml` with provisioned Postgres datasource and dashboard (Step 8) |

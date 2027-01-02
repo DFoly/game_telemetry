@@ -260,14 +260,14 @@ def gold_paths(
 
 @dataclass(frozen=True, slots=True)
 class AntiCheatThresholds:
-    """Baseline rule thresholds; Step 10 evaluates and tunes them."""
+    """Anti-cheat rule thresholds tuned against hidden truth (ADR 0003)."""
 
-    min_damage_events: int = 5
+    min_damage_events: int = 8
     aim_accuracy: float = 0.45
-    aim_headshot_rate: float = 0.30
+    aim_headshot_rate: float = 0.45
     reaction_time_ms: float = 350.0
-    info_pre_aim_ratio: float = 0.35
-    min_reports: int = 2
+    info_pre_aim_ratio: float = 0.40
+    min_reports: int = 3
 
 
 __all__ = [

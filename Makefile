@@ -9,7 +9,8 @@ COMPOSE_ALL  = docker compose --env-file .env -f compose/core.yml -f compose/air
         smoke-airflow smoke-all \
         stream-bronze verify-bronze stream-silver verify-silver \
         load-dims sync-dims verify-dims stream-gold verify-gold \
-        batch-gold batch-quality batch-reconcile maintenance verify-batch
+        batch-gold batch-quality batch-reconcile maintenance verify-batch \
+        evaluate-anti-cheat
 
 up-core:
 	$(COMPOSE_CORE) up -d --build
@@ -125,3 +126,10 @@ maintenance:
 
 verify-batch:
 	uv run python scripts/verify_batch.py
+
+evaluate-anti-cheat:
+	uv run python scripts/evaluate_anti_cheat.py \
+		$(if $(SCENARIO),--scenario "$(SCENARIO)",) \
+		$(if $(GOLD_ROOT),--gold-root "$(GOLD_ROOT)",) \
+		$(if $(TUNE),--tune,) \
+		$(if $(OUTPUT),--output "$(OUTPUT)",)
